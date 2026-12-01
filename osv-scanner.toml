@@ -7,15 +7,17 @@
 # ip-address and moment (2026-10-02).
 
 # react-router 6.30.4 is pinned transitively by @grafana/ui@13.3.0 (via
-# react-router-dom-v5-compat, which requires react-router 6.x). Both advisories
-# are fixed only in react-router 7.18.0 (affected ranges ">= 6.0.0, < 7.18.0"
-# and ">= 6.4.0, < 7.18.0"; no 6.x backport) — a major that @grafana/ui's v6
-# usage cannot take — so this is not upgradable from here. Re-reviewed
+# react-router-dom-v5-compat, which requires react-router 6.x). The first two
+# advisories are fixed only in react-router 7.18.0 (affected ranges
+# ">= 6.0.0, < 7.18.0" and ">= 6.4.0, < 7.18.0"), the two of 2026-12-01 only in
+# 7.18.3 (">= 6.0.0" and ">= 6.4.0"); none has a 6.x backport. That's a major
+# that @grafana/ui's v6 usage cannot take, so this is not upgradable from here.
+# Grafana's catalogue check skips them: they come in through @grafana/ui. Re-reviewed
 # 2026-12-01: the latest @grafana/ui (13.3.2) still requires
 # react-router-dom-v5-compat ^6.26.1, whose latest release (6.30.6) requires
 # react-router 6.30.6, also affected. @grafana/ui is externalized by Grafana at
 # runtime and is not bundled into the shipped plugin. Remediation belongs to
-# @grafana/ui; drop these two entries when it ships a fixed react-router.
+# @grafana/ui; drop these four entries when it ships a fixed react-router.
 # ignoreUntil is a re-review date, not an expected fix date.
 [[IgnoredVulns]]
 id = "GHSA-337j-9hxr-rhxg"
@@ -25,6 +27,29 @@ reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.2, the lates
 id = "GHSA-wrjc-x8rr-h8h6"
 ignoreUntil = 2027-01-04
 reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.2, the latest); fix is v7-only (incompatible). Externalized at runtime, not shipped. Re-review when @grafana/ui updates."
+[[IgnoredVulns]]
+id = "GHSA-x8j4-g9rr-8j87"
+ignoreUntil = 2027-01-04
+reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.2, the latest); fix is v7-only (incompatible). Externalized at runtime, not shipped. Re-review when @grafana/ui updates."
+[[IgnoredVulns]]
+id = "GHSA-7m2v-44vx-v55w"
+ignoreUntil = 2027-01-04
+reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.2, the latest); fix is v7-only (incompatible). Externalized at runtime, not shipped. Re-review when @grafana/ui updates."
+
+# websocket-driver comes in with webpack-livereload-plugin (through tiny-lr and
+# faye-websocket) and is not in the shipped plugin. 0.8.0, pinned in
+# package.json's overrides, fixes three of its five advisories of 2026-12-01.
+# The other two are fixed in 0.8.1, published 2026-11-26T17:29Z, which the
+# .npmrc `min-release-age=7` cooldown holds until 2026-12-03T17:29Z. Move the
+# override to 0.8.1 then and drop these entries.
+[[IgnoredVulns]]
+id = "GHSA-7487-9gcw-9w8w"
+ignoreUntil = 2026-12-04
+reason = "websocket-driver 0.8.1 is inside the 7-day npm cooldown until 2026-12-03T17:29Z; pin it then. Dev-time live reload only, not shipped."
+[[IgnoredVulns]]
+id = "GHSA-v674-7268-hvqh"
+ignoreUntil = 2026-12-04
+reason = "websocket-driver 0.8.1 is inside the 7-day npm cooldown until 2026-12-03T17:29Z; pin it then. Dev-time live reload only, not shipped."
 
 # cross-spawn 7.0.6 comes in with the build and test tooling (eslint,
 # webpack-cli, jest's execa) and is not in the shipped plugin. The advisory is

@@ -21,7 +21,7 @@
     },
     "links": [
       { "name": "NetBox Labs", "url": "https://netboxlabs.com" },
-      { "name": "NetBox", "url": "https://netboxlabs.com/oss/netbox/" }
+      { "name": "NetBox", "url": "https://netboxlabs.com/model" }
     ],
     "screenshots": [{ "name": "Enrichment dashboard", "path": "img/screenshot-dashboard.png" }],
     "version": "%VERSION%",

@@ -1,6 +1,6 @@
 # NetBox data source for Grafana
 
-Enrich your observability data with infrastructure context from [NetBox](https://netboxlabs.com/oss/netbox/).
+Enrich your observability data with infrastructure context from [NetBox](https://netboxlabs.com/model).
 
 Most network and infrastructure telemetry arrives as bare identifiers: a device name, an
 interface, an IP. NetBox knows what those identifiers _mean_: which site and rack a device

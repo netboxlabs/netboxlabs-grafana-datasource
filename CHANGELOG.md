@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2026-12-01)
 
 - **Change annotations can follow one object.** Scope an annotation to `$device`
   to see that device's changes, including its interfaces, cables, addresses,

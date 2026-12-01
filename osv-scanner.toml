@@ -11,7 +11,7 @@
 # are fixed only in react-router 7.18.0 (affected ranges ">= 6.0.0, < 7.18.0"
 # and ">= 6.4.0, < 7.18.0"; no 6.x backport) — a major that @grafana/ui's v6
 # usage cannot take — so this is not upgradable from here. Re-reviewed
-# 2026-11-03: the latest @grafana/ui (13.3.0) still requires
+# 2026-12-01: the latest @grafana/ui (13.3.2) still requires
 # react-router-dom-v5-compat ^6.26.1, whose latest release (6.30.6) requires
 # react-router 6.30.6, also affected. @grafana/ui is externalized by Grafana at
 # runtime and is not bundled into the shipped plugin. Remediation belongs to
@@ -19,9 +19,20 @@
 # ignoreUntil is a re-review date, not an expected fix date.
 [[IgnoredVulns]]
 id = "GHSA-337j-9hxr-rhxg"
-ignoreUntil = 2026-12-03
-reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.0, the latest); fix is v7-only (incompatible). Externalized at runtime, not shipped. Re-review when @grafana/ui updates."
+ignoreUntil = 2027-01-04
+reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.2, the latest); fix is v7-only (incompatible). Externalized at runtime, not shipped. Re-review when @grafana/ui updates."
 [[IgnoredVulns]]
 id = "GHSA-wrjc-x8rr-h8h6"
-ignoreUntil = 2026-12-03
-reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.0, the latest); fix is v7-only (incompatible). Externalized at runtime, not shipped. Re-review when @grafana/ui updates."
+ignoreUntil = 2027-01-04
+reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.2, the latest); fix is v7-only (incompatible). Externalized at runtime, not shipped. Re-review when @grafana/ui updates."
+
+# cross-spawn 7.0.6 comes in with the build and test tooling (eslint,
+# webpack-cli, jest's execa) and is not in the shipped plugin. The advisory is
+# a command injection when spawning batch files on Windows. Its fix, 7.1.0, was
+# published 2026-11-28T18:48Z, so the .npmrc `min-release-age=7` cooldown holds
+# it until 2026-12-05T18:48Z. Pin it in package.json's overrides then and drop
+# this entry. The ignore lapses the next day, so the scan will say if it's late.
+[[IgnoredVulns]]
+id = "GHSA-ghv9-86vm-4v8m"
+ignoreUntil = 2026-12-06
+reason = "cross-spawn 7.1.0 is inside the 7-day npm cooldown until 2026-12-05T18:48Z; pin it then. Build and test tooling only, not shipped; the flaw is Windows-only."

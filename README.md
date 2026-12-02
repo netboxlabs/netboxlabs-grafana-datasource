@@ -1,6 +1,6 @@
 # NetBox data source for Grafana
 
-Enrich your observability data with infrastructure context from [NetBox](https://netboxlabs.com/oss/netbox/).
+Enrich your observability data with infrastructure context from [NetBox](https://netboxlabs.com/model).
 
 Most network and infrastructure telemetry arrives as bare identifiers: a device name, an
 interface, an IP. NetBox knows what those identifiers _mean_: which site and rack a device
@@ -50,7 +50,7 @@ from Prometheus, Loki, Mimir, InfluxDB or anything else, turning `device="leaf1"
   optionally journal entries, on any time-series panel. Scope them to one object: its
   changes, the changes NetBox records against it, and what's attached to it (a device's
   cables, addresses, modules and services). Each marker says what changed. See
-  [docs/RECIPES.md](docs/RECIPES.md#device-dashboard-with-change-markers).
+  [docs/RECIPES.md](https://github.com/netboxlabs/netboxlabs-grafana-datasource/blob/main/docs/RECIPES.md#device-dashboard-with-change-markers).
 - **Deep links.** Every row links straight back to the NetBox object page, and the link
   survives the join, so an enriched metrics table stays clickable through to NetBox.
 - **Correlations (Explore drill-downs).** Provision links from any Prometheus/Loki series
@@ -137,7 +137,7 @@ and is the simplest way to get predictable query performance at that scale.
 3. **Read only the objects you show.** When your metrics carry NetBox ids, filter
    the NetBox query by them (`id` = a variable of those ids) instead of reading
    every object. A list too long for one request is read in batches. See
-   [Joining in a SQL expression](docs/RECIPES.md#joining-in-a-sql-expression).
+   [Joining in a SQL expression](https://github.com/netboxlabs/netboxlabs-grafana-datasource/blob/main/docs/RECIPES.md#joining-in-a-sql-expression).
 4. **Keep limits realistic.** A panel nobody scrolls past the first screen of
    does not need a 10,000-row limit.
 5. **Treat `utilization` as expensive.** On prefixes and IP ranges it is

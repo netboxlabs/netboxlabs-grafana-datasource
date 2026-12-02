@@ -1039,4 +1039,27 @@ describe('QueryEditor — nested columns in Return fields', () => {
       expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ fields: ['name', 'device_type__model'] }))
     );
   });
+
+  // The column list offers some nested names (references nested in
+  // references); typing one is that option, not a second "Hit enter to add".
+  const listsNested = {
+    ...datasource,
+    getFields: jest.fn().mockResolvedValue([{ name: 'name' }, { name: 'device_type__manufacturer' }]),
+  };
+
+  it('shows a typed nested column once when the list offers it', async () => {
+    setup({ fields: ['name'] }, listsNested);
+    const input = await screen.findByLabelText('Return fields');
+    fireEvent.change(input, { target: { value: 'device_type__manufacturer' } });
+    expect(await screen.findAllByText('device_type__manufacturer')).toHaveLength(1);
+    expect(screen.queryByText(/Hit enter to add/)).not.toBeInTheDocument();
+  });
+
+  it('shows a typed nested Value field once when the list offers it', async () => {
+    setup({ alertTable: true }, listsNested);
+    const input = await screen.findByLabelText('Value field');
+    fireEvent.change(input, { target: { value: 'device_type__manufacturer' } });
+    expect(await screen.findAllByText('device_type__manufacturer')).toHaveLength(1);
+    expect(screen.queryByText(/Hit enter to add/)).not.toBeInTheDocument();
+  });
 });

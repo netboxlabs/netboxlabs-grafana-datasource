@@ -205,6 +205,9 @@ export function QueryEditor({ query, onChange, onRunQuery, datasource }: Props) 
     () => fields.map((f) => ({ label: f, value: f })),
     [fields]
   );
+  // A nested column the list doesn't offer can be typed in. One it offers is
+  // that option, so it isn't shown a second time as "Hit enter to add".
+  const isNewNestedColumn = (v: string) => isNestedColumn(v.trim()) && !fields.includes(v.trim());
 
   const filterFieldOptions = filterFieldOptionsFrom(filterFields, fieldOptions);
   const schemaMode = filterFields.length > 0;
@@ -569,7 +572,7 @@ export function QueryEditor({ query, onChange, onRunQuery, datasource }: Props) 
             // only references nested in references. Nothing else typed is taken,
             // so a typo can't become a silently empty column.
             allowCustomValue
-            isValidNewOption={(v) => isNestedColumn(v.trim()) && !(query.fields ?? []).includes(v.trim())}
+            isValidNewOption={(v) => isNewNestedColumn(v) && !(query.fields ?? []).includes(v.trim())}
             onCreateOption={(v) => {
               const name = v.trim();
               if (!(query.fields ?? []).includes(name)) {
@@ -685,7 +688,7 @@ export function QueryEditor({ query, onChange, onRunQuery, datasource }: Props) 
             options={fieldOptions}
             value={query.valueField ? { label: query.valueField, value: query.valueField } : null}
             allowCustomValue
-            isValidNewOption={(v) => isNestedColumn(v.trim())}
+            isValidNewOption={isNewNestedColumn}
             onCreateOption={(v) => {
               update({ valueField: v.trim() });
               onRunQuery();

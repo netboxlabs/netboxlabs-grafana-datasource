@@ -2,54 +2,6 @@
 
 ## Unreleased
 
-- **Change annotations can follow one object.** Scope an annotation to `$device`
-  to see that device's changes, including its interfaces, cables, addresses,
-  modules and services, each saying what changed. Journal entries can show
-  alongside them. Changes to what's still attached are read by id, so a busy
-  change log doesn't hide them; removals are checked in one page of it.
-- **IP enrichment returns NetBox ids and the device's manufacturer.** New context
-  fields: `address_id`, `device_id`, `vm_id`, `prefix_id`, `prefix_scope_type`
-  (`dcim.site`, `dcim.region`, …) and `device_manufacturer`. In NetBox mode
-  `address_id`, `device_id` and `vm_id` come from the address record at no
-  cost, `device_manufacturer` from the device request, and the `prefix_*` fields
-  cost the prefix fallback they belong to.
-- **A reference's own fields as columns.** An Objects query can return
-  `<ref>__<col>` columns such as `device_type__manufacturer`, read from the same
-  response, so a device's manufacturer needs no second query.
-- **Long id filters are read in batches.** Filtering an Objects query by up to
-  10,000 NetBox ids (for example the ids a dashboard's metrics carry) no longer
-  overflows the URL, so the NetBox side can read only the objects a panel shows.
-- **Secure SOCKS proxy switch on the settings page.** On self-hosted Grafana
-  with a secure SOCKS5 data source proxy, the datasource can be routed through
-  it from the settings page. Grafana Cloud's PDC network selector appears once
-  Grafana lists the plugin; until then, route it over the API (see the README).
-- **Proxy failures say so.** When a request fails at the proxy or the PDC agent,
-  Save & test and panels say "through the secure socks proxy" instead of
-  blaming the NetBox or replica-cache URL, and refused credentials name
-  `secureSocksProxyUsername`.
-- **Proxy settings that break routing are refused.** A non-string
-  `secureSocksProxyUsername` made every request fail, and an
-  `enableSecureSocksProxy` written as `"true"` or `"yes"` left the proxy silently
-  off; both are now reported by name.
-- **Editing the API token keeps the page's other unsaved secrets.**
-- **The API token stays on the configured NetBox URL.** Paging and object-type
-  discovery no longer follow URLs NetBox writes into its responses, which behind
-  a proxy can name another host or plain http. Redirects off the configured URL
-  are refused, except http to https on the same host.
-- **Branch caches stay bounded.** Without netbox-branching, a new branch value no
-  longer adds a cache entry and downloads the OpenAPI schema again.
-- **Built against Grafana 13.3's packages and React 19.** The shipped plugin is
-  unchanged and still runs on Grafana 12.3 and later.
-- **Recording-rule recipe fixed.** Alerts built on the recipe in
-  `docs/alerting/rule-time-join.md` no longer go into error for minutes after a
-  device's site, role or tenant changes, and the recipe states its limits.
-- **Go 1.26.11, `golang.org/x/net` 0.62.0, `klauspost/compress` 1.20.2 and
-  OpenTelemetry 1.47.0**, for the Go security advisories of 2026-10-08 to
-  2026-11-13 (GO-2026-6599, 6600, 6603, 6605, 6607, 6608, 6610–6613, 6617,
-  6809, 6859, 6860, 6865, 6866 and GHSA-q7gw-24fr-5p69).
-- **npm dependencies updated for new advisories**: zod, basic-ftp, dompurify,
-  fast-uri, glob, i18next, ip-address, minimatch, qs and serialize-javascript.
-  None is in the shipped frontend, which does not change.
 - **IP enrichment's prefix fallback asks about the host.** A masked or
   IPv4-mapped input no longer misses the prefixes that hold the address.
 - **An alert table that matches nothing evaluates empty, in both modes.** It
@@ -74,6 +26,58 @@
   `has_primary_ip`** as NetBox mode does, so one panel works in either mode.
 - **Topology, Topology edges and IP enrichment work in replica-cache mode.**
   Where cache mode differs from NetBox: `docs/REPLICA-CACHE.md`.
+
+## 1.1.0 (2026-12-03)
+
+- **Change annotations can follow one object.** Scope an annotation to `$device`
+  to see that device's changes, including its interfaces, cables, addresses,
+  modules and services, each saying what changed. Journal entries can show
+  alongside them. Changes to what's still attached are read by id, so a busy
+  change log doesn't hide them; removals are checked in one page of it.
+- **IP enrichment returns NetBox ids and the device's manufacturer.** New context
+  fields: `address_id`, `device_id`, `vm_id`, `prefix_id`, `prefix_scope_type`
+  (`dcim.site`, `dcim.region`, …) and `device_manufacturer`. `address_id`,
+  `device_id` and `vm_id` come from the address record at no cost,
+  `device_manufacturer` from the device request, and the `prefix_*` fields cost
+  the prefix fallback they belong to.
+- **A reference's own fields as columns.** An Objects query can return
+  `<ref>__<col>` columns such as `device_type__manufacturer`, read from the same
+  response, so a device's manufacturer needs no second query.
+- **Long id filters are read in batches.** Filtering an Objects query by up to
+  10,000 NetBox ids (for example the ids a dashboard's metrics carry) no longer
+  overflows the URL, so the NetBox side can read only the objects a panel shows.
+- **Secure SOCKS proxy switch on the settings page.** On self-hosted Grafana
+  with a secure SOCKS5 data source proxy, the datasource can be routed through
+  it from the settings page. Grafana Cloud's PDC network selector appears once
+  Grafana lists the plugin; until then, route it over the API (see the README).
+- **Proxy failures say so.** When a request fails at the proxy or the PDC agent,
+  Save & test and panels say "through the secure socks proxy" instead of
+  blaming the NetBox URL, and refused credentials name
+  `secureSocksProxyUsername`.
+- **Proxy settings that break routing are refused.** A non-string
+  `secureSocksProxyUsername` made every request fail, and an
+  `enableSecureSocksProxy` written as `"true"` or `"yes"` left the proxy silently
+  off; both are now reported by name.
+- **Editing the API token keeps the page's other unsaved secrets.**
+- **The API token stays on the configured NetBox URL.** Paging and object-type
+  discovery no longer follow URLs NetBox writes into its responses, which behind
+  a proxy can name another host or plain http. Redirects off the configured URL
+  are refused, except http to https on the same host.
+- **Branch caches stay bounded.** Without netbox-branching, a new branch value no
+  longer adds a cache entry and downloads the OpenAPI schema again.
+- **Built against Grafana 13.3's packages and React 19.** The shipped plugin is
+  unchanged and still runs on Grafana 12.3 and later.
+- **Recording-rule recipe fixed.** Alerts built on the recipe in
+  `docs/alerting/rule-time-join.md` no longer go into error for minutes after a
+  device's site, role or tenant changes, and the recipe states its limits.
+- **Go 1.26.11, `golang.org/x/net` 0.62.0, `klauspost/compress` 1.20.2 and
+  OpenTelemetry 1.47.0**, for the Go security advisories of 2026-10-08 to
+  2026-11-13 (GO-2026-6599, 6600, 6603, 6605, 6607, 6608, 6610–6613, 6617,
+  6809, 6859, 6860, 6865, 6866 and GHSA-q7gw-24fr-5p69).
+- **npm dependencies updated for new advisories**: zod, basic-ftp, cross-spawn,
+  dompurify, fast-uri, glob, i18next, ip-address, minimatch, qs,
+  serialize-javascript, terser, websocket-driver and ws. None is in the shipped
+  frontend, which does not change.
 
 ## 1.0.3 (2026-10-06)
 

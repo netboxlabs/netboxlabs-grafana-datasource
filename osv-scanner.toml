@@ -7,21 +7,31 @@
 # ip-address and moment (2026-10-02).
 
 # react-router 6.30.4 is pinned transitively by @grafana/ui@13.3.0 (via
-# react-router-dom-v5-compat, which requires react-router 6.x). Both advisories
-# are fixed only in react-router 7.18.0 (affected ranges ">= 6.0.0, < 7.18.0"
-# and ">= 6.4.0, < 7.18.0"; no 6.x backport) — a major that @grafana/ui's v6
-# usage cannot take — so this is not upgradable from here. Re-reviewed
-# 2026-11-03: the latest @grafana/ui (13.3.0) still requires
+# react-router-dom-v5-compat, which requires react-router 6.x). The first two
+# advisories are fixed only in react-router 7.18.0 (affected ranges
+# ">= 6.0.0, < 7.18.0" and ">= 6.4.0, < 7.18.0"), the two of 2026-12-01 only in
+# 7.18.3 (">= 6.0.0" and ">= 6.4.0"); none has a 6.x backport. That's a major
+# that @grafana/ui's v6 usage cannot take, so this is not upgradable from here.
+# Grafana's catalogue check skips them: they come in through @grafana/ui. Re-reviewed
+# 2026-12-01: the latest @grafana/ui (13.3.2) still requires
 # react-router-dom-v5-compat ^6.26.1, whose latest release (6.30.6) requires
 # react-router 6.30.6, also affected. @grafana/ui is externalized by Grafana at
 # runtime and is not bundled into the shipped plugin. Remediation belongs to
-# @grafana/ui; drop these two entries when it ships a fixed react-router.
+# @grafana/ui; drop these four entries when it ships a fixed react-router.
 # ignoreUntil is a re-review date, not an expected fix date.
 [[IgnoredVulns]]
 id = "GHSA-337j-9hxr-rhxg"
-ignoreUntil = 2026-12-03
-reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.0, the latest); fix is v7-only (incompatible). Externalized at runtime, not shipped. Re-review when @grafana/ui updates."
+ignoreUntil = 2027-01-04
+reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.2, the latest); fix is v7-only (incompatible). Externalized at runtime, not shipped. Re-review when @grafana/ui updates."
 [[IgnoredVulns]]
 id = "GHSA-wrjc-x8rr-h8h6"
-ignoreUntil = 2026-12-03
-reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.0, the latest); fix is v7-only (incompatible). Externalized at runtime, not shipped. Re-review when @grafana/ui updates."
+ignoreUntil = 2027-01-04
+reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.2, the latest); fix is v7-only (incompatible). Externalized at runtime, not shipped. Re-review when @grafana/ui updates."
+[[IgnoredVulns]]
+id = "GHSA-x8j4-g9rr-8j87"
+ignoreUntil = 2027-01-04
+reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.2, the latest); fix is v7-only (incompatible). Externalized at runtime, not shipped. Re-review when @grafana/ui updates."
+[[IgnoredVulns]]
+id = "GHSA-7m2v-44vx-v55w"
+ignoreUntil = 2027-01-04
+reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.2, the latest); fix is v7-only (incompatible). Externalized at runtime, not shipped. Re-review when @grafana/ui updates."

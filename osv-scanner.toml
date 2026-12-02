@@ -35,29 +35,3 @@ reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.2, the lates
 id = "GHSA-7m2v-44vx-v55w"
 ignoreUntil = 2027-01-04
 reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.2, the latest); fix is v7-only (incompatible). Externalized at runtime, not shipped. Re-review when @grafana/ui updates."
-
-# websocket-driver comes in with webpack-livereload-plugin (through tiny-lr and
-# faye-websocket) and is not in the shipped plugin. 0.8.0, pinned in
-# package.json's overrides, fixes three of its five advisories of 2026-12-01.
-# The other two are fixed in 0.8.1, published 2026-11-26T17:29Z, which the
-# .npmrc `min-release-age=7` cooldown holds until 2026-12-03T17:29Z. Move the
-# override to 0.8.1 then and drop these entries.
-[[IgnoredVulns]]
-id = "GHSA-7487-9gcw-9w8w"
-ignoreUntil = 2026-12-04
-reason = "websocket-driver 0.8.1 is inside the 7-day npm cooldown until 2026-12-03T17:29Z; pin it then. Dev-time live reload only, not shipped."
-[[IgnoredVulns]]
-id = "GHSA-v674-7268-hvqh"
-ignoreUntil = 2026-12-04
-reason = "websocket-driver 0.8.1 is inside the 7-day npm cooldown until 2026-12-03T17:29Z; pin it then. Dev-time live reload only, not shipped."
-
-# cross-spawn 7.0.6 comes in with the build and test tooling (eslint,
-# webpack-cli, jest's execa) and is not in the shipped plugin. The advisory is
-# a command injection when spawning batch files on Windows. Its fix, 7.1.0, was
-# published 2026-11-28T18:48Z, so the .npmrc `min-release-age=7` cooldown holds
-# it until 2026-12-05T18:48Z. Pin it in package.json's overrides then and drop
-# this entry. The ignore lapses the next day, so the scan will say if it's late.
-[[IgnoredVulns]]
-id = "GHSA-ghv9-86vm-4v8m"
-ignoreUntil = 2026-12-06
-reason = "cross-spawn 7.1.0 is inside the 7-day npm cooldown until 2026-12-05T18:48Z; pin it then. Build and test tooling only, not shipped; the flaw is Windows-only."

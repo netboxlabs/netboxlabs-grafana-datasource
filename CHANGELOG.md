@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Go 1.27.4 and the Grafana plugin SDK for Go 0.303.1**, its latest release. The
+  catalog flags an SDK more than two months old.
+
 ## 1.1.0 (2026-12-03)
 
 - **Change annotations can follow one object.** Scope an annotation to `$device`

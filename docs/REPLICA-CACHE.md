@@ -26,7 +26,7 @@ needs, what it returns, and what it does not do.
 | **Topology** and **Topology edges**                                     | Answered from the replica's cable tables: the same graph NetBox mode builds ([Topology](#topology)).                                                                                |
 | **IP enrichment**, from an IP list or a NetBox scope                    | Answered: the same rows and columns ([IP enrichment](#ip-enrichment)). A scope cannot use `parent`, `mask_length` or `family`.                                                      |
 | **Annotations**                                                         | Not available: the replica has no change log.                                                                                                                                       |
-| **Tags**: the `tags` column, the `tag` filter                           | Not available: as of v1.40 the replica does not publish tags.                                                                                                                       |
+| **Tags**: the `tags` column, the `tag` filter                           | Not available: the data source reads tags in NetBox mode only.                                                                                                                      |
 | **Contacts**: `tenancy/contact-assignments` and the other contact types | Not available: the replica does not serve them, so a query for one fails with "Replica cache has no object type …".                                                                 |
 | **Branches**                                                            | Not available: the replica mirrors the main dataset only. The **Branch** field is disabled, unless a saved query still carries a branch, which stays editable so it can be cleared. |
 | **Utilization** and NetBox's other computed columns                     | Not available: NetBox computes them, and the replica stores rows ([Columns](#what-a-query-returns)).                                                                                |
@@ -260,8 +260,8 @@ _true_ is read in two requests, since the replica can't OR two columns.
   `virtual_machine`, a prefix's `within`, an IP range's `contains`;
 - NetBox's search, `q`, which NetBox runs itself: filter on the fields
   themselves instead;
-- the tag filters (`tag`, `tag_id`): the replica does not publish tags (as of
-  replica-cache v1.40);
+- the tag filters (`tag`, `tag_id`): the data source reads tags in NetBox mode
+  only;
 - custom-field filters (`cf_<name>`): NetBox matches them in its own
   custom-field data, which the replica cannot filter on;
 - content-type filters: the replica has no content-type names;
@@ -538,6 +538,9 @@ a result older than the threshold, or of unknown age, with a message naming the
 age and the setting; dashboards only show the notice. A value that is not a
 duration fails **Save & test** and refuses those queries rather than silently
 meaning "off".
+A type that has not changed since the replica loaded it has no commit time, so
+its age stays unknown until it next changes. On a NetBox that rarely changes,
+alert rules on such a type fail while **Max data age** is set.
 The setting is read in replica-cache mode only; a data source in NetBox mode
 ignores it, its data being live.
 
@@ -612,9 +615,9 @@ mode on the same data:
 These fail, warn or are not offered, with a message saying why. Point them at a
 data source in NetBox mode; both can coexist on one Grafana.
 
-- **Annotations** (no change log), **tags** (the replica does not publish them as
-  of v1.40), **contacts** (not served: a query for one fails with the replica's
-  "no object type" error) and **branches** (the main dataset only).
+- **Annotations** (no change log), **tags** (read in NetBox mode only),
+  **contacts** (not served: a query for one fails with the replica's "no object
+  type" error) and **branches** (the main dataset only).
 - **Utilization** and NetBox's other computed columns.
 - **Filters on custom fields**: a custom field is a column to read, not one to
   filter on.

@@ -145,19 +145,19 @@ func sendsNothing(f provider.Filter) bool {
 }
 
 // netboxOnly is the refusal of a filter only NetBox can answer, with each of its
-// lookups, or "": q (NetBox's search), tag and tag_id (the replica publishes no
-// tags) and cf_* (NetBox matches a custom field inside its JSON data). These are
-// among the most common filters on a NetBox-mode dashboard, and the vocabulary
-// would call the first a method and the tags a path, while a custom field is not
-// in it at all and reached "no such column", which read like a fault of the
-// plugin; each is named for what it is.
+// lookups, or "": q (NetBox's search), tag and tag_id (this data source reads
+// tags in NetBox mode only) and cf_* (NetBox matches a custom field inside its
+// JSON data). These are among the most common filters on a NetBox-mode
+// dashboard, and the vocabulary would call the first a method and the tags a
+// path, while a custom field is not in it at all and reached "no such column",
+// which read like a fault of the plugin; each is named for what it is.
 func netboxOnly(f provider.Filter) string {
 	base, _, _ := strings.Cut(f.Field, "__")
 	switch {
 	case base == "q":
 		return "q is NetBox's search, which NetBox runs itself and this replica cannot; filter on the fields themselves, or " + netboxModeAdvice
 	case base == "tag" || base == "tag_id":
-		return base + " filters on tags, which this replica does not publish (replica-cache v1.40); " + netboxModeAdvice
+		return base + " filters on tags, which this data source reads in NetBox mode only; " + netboxModeAdvice
 	case strings.HasPrefix(f.Field, "cf_"):
 		return base + " filters on a custom field, which NetBox matches in its own custom-field data and this replica cannot; " + netboxModeAdvice
 	}

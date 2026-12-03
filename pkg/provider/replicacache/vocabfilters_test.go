@@ -866,10 +866,10 @@ func TestTranslate_RefusesSearchTagsAndCustomFieldsSayingWhy(t *testing.T) {
 		reason string
 	}{
 		{provider.Filter{Field: "q", Value: "core"}, "q is NetBox's search, which NetBox runs itself and this replica cannot; filter on the fields themselves, or "},
-		{provider.Filter{Field: "tag", Value: "prod"}, "tag filters on tags, which this replica does not publish (replica-cache v1.40); "},
-		{provider.Filter{Field: "tag", Operator: "n", Value: "prod"}, "tag filters on tags, which this replica does not publish (replica-cache v1.40); "},
-		{provider.Filter{Field: "tag_id", Value: "1"}, "tag_id filters on tags, which this replica does not publish (replica-cache v1.40); "},
-		{provider.Filter{Field: "tag_id", Operator: "n", Value: "1"}, "tag_id filters on tags, which this replica does not publish (replica-cache v1.40); "},
+		{provider.Filter{Field: "tag", Value: "prod"}, "tag filters on tags, which this data source reads in NetBox mode only; "},
+		{provider.Filter{Field: "tag", Operator: "n", Value: "prod"}, "tag filters on tags, which this data source reads in NetBox mode only; "},
+		{provider.Filter{Field: "tag_id", Value: "1"}, "tag_id filters on tags, which this data source reads in NetBox mode only; "},
+		{provider.Filter{Field: "tag_id", Operator: "n", Value: "1"}, "tag_id filters on tags, which this data source reads in NetBox mode only; "},
 		{provider.Filter{Field: "cf_lifecycle_phase", Value: "production"}, "cf_lifecycle_phase filters on a custom field, which NetBox matches in its own custom-field data and this replica cannot; "},
 		{provider.Filter{Field: "cf_lifecycle_phase", Operator: "ic", Value: "prod"}, "cf_lifecycle_phase filters on a custom field, which NetBox matches in its own custom-field data and this replica cannot; "},
 	} {

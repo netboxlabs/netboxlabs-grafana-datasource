@@ -790,7 +790,7 @@ func TestEmptiness_RefusalsNameWhatTheUserWrote(t *testing.T) {
 		{"a custom field", "dcim/devices", provider.Filter{Field: "cf_tier", Operator: "empty"},
 			"cf_tier", "empty", "filters on a custom field, which NetBox matches in its own custom-field data and this replica cannot"},
 		{"tags", "dcim/devices", provider.Filter{Field: "tag", Operator: "nempty"},
-			"tag", "nempty", "filters on tags, which this replica does not publish"},
+			"tag", "nempty", "filters on tags, which this data source reads in NetBox mode only"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f.forget()

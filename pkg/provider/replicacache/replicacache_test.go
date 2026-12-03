@@ -782,7 +782,7 @@ func TestFields_AreTheCatalogueColumnsPlusExpansions(t *testing.T) {
 	for name, want := range map[string]provider.FieldType{
 		"id": provider.FieldTypeNumber, "name": provider.FieldTypeString, "position": provider.FieldTypeNumber,
 		"is_full_depth": provider.FieldTypeBoolean,
-		// VARCHAR on every tenant today (DATA-250); time the day the catalogue says so.
+		// VARCHAR on every tenant today; time the day the catalogue says so.
 		"created": provider.FieldTypeString,
 		"site":    provider.FieldTypeString, "site_slug": provider.FieldTypeString,
 		"status_value":       provider.FieldTypeString,
@@ -1153,7 +1153,7 @@ func relatedValue(t *testing.T, p *Provider, c *catalog, name string, entry voca
 	return row.key
 }
 
-// A replica that lists DATA-408's operators gets them offered, on text columns
+// A replica that lists v1.37's anchored matches gets them offered, on text columns
 // and expanded names only; the translator accepts every one advertised.
 func TestFilterFields_OffersAnchoredMatchesWhenTheCatalogueListsThem(t *testing.T) {
 	f := newFakeService()
@@ -1319,7 +1319,7 @@ func TestFilterFields_OnlyStoredColumns(t *testing.T) {
 
 // NetBox compares a device's or VM's name and the iexact serials without
 // regard to case, which one value needs the replica's iexact for, so a build
-// without it (before DATA-408) is not offered = on them; the lookups it can
+// without it (before v1.37) is not offered = on them; the lookups it can
 // send stay. A build with it is offered = again.
 func TestFilterFields_CaseInsensitiveNameNeedsIExact(t *testing.T) {
 	for _, anchored := range []bool{false, true} {

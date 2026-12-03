@@ -14,8 +14,8 @@ import (
 
 // The operator vocabulary in provider.Filter is NetBox's set of DRF lookups.
 // replica-cache implements a much smaller one — eq, in, isnull, ilike, gt, lt;
-// on a build with DATA-408 the anchored text matches istartswith, iendswith
-// and iexact; on a build with DATA-417 host, on IP address columns; from v1.39
+// from v1.37 the anchored text matches istartswith, iendswith and iexact;
+// from v1.38 host, on IP address columns; from v1.39
 // contains, on prefix columns — and its own documentation is explicit that
 // gte/lte are absent. Which of them a column takes is the catalogue's word, per
 // column, and nothing is offered or sent that it does not list.
@@ -44,7 +44,7 @@ const (
 // wireTextOperator is the service's name for each of the seam's text matches.
 // ilike is a case-insensitive CONTAINS on the literal value (measured:
 // ilike=core matched CORE-N9504-01, while %core% matched nothing); the other
-// three are DATA-408's anchored and whole-value matches, literal and
+// three are v1.37's anchored and whole-value matches, literal and
 // case-insensitive in the same way. Every value goes as written: there is
 // nothing to wrap and nothing to escape.
 var wireTextOperator = map[string]string{
@@ -410,7 +410,7 @@ func param(field, op string) string {
 // a replica whose catalogue lists ilike alone: its one text match is a
 // contains, and every near-miss (send the value and hope) matches MORE rows
 // than asked for while looking healthy. A build that lists istartswith,
-// iendswith and iexact (DATA-408) never gets here.
+// iendswith and iexact (v1.37 on) never gets here.
 const textMatchReason = "this replica's only text match is a case-insensitive contains: it cannot anchor a match to the start or end of a value, nor compare whole values case-insensitively (a newer replica-cache build adds those). Use contains, equality (which is case-sensitive), or a datasource in NetBox mode"
 
 func splitValues(s string) []string {
@@ -434,7 +434,7 @@ func boolString(b bool) string {
 // tokens. eq and in collapse to "" (the editor sends a CSV for several
 // values); each text match is offered exactly when the catalogue lists its
 // wire name (ilike is the contains match and nothing else; the anchored
-// matches arrive with DATA-408); empty/nempty are offered on a text column
+// matches arrive with v1.37); empty/nempty are offered on a text column
 // that lists gt, where NetBox's empty lookup is asked as a comparison with the
 // empty string (emptiness.go; it is NULL or "" there, and a NOT NULL column
 // holds "" too, so nullability does not enter), and otherwise where isnull and
@@ -606,7 +606,7 @@ var wholeNumber = regexp.MustCompile(`^[+-]?\d+$`)
 // entity), else a text stand-in — every declared target column (name, slug,
 // label, address, prefix, cid, model, mac_address, ssid) is text in NetBox.
 // The stand-in takes the text matches the BUILD offers (see offersOperator),
-// so it neither withholds an anchored match a DATA-408 build has nor sends
+// so it neither withholds an anchored match a v1.37 build has nor sends
 // one to a build that lacks it.
 func targetColumn(c *catalog, ref *reference, name string) column {
 	if c != nil {

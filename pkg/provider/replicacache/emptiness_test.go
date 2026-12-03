@@ -812,7 +812,7 @@ func TestEmptiness_RefusalsNameWhatTheUserWrote(t *testing.T) {
 // validateFilters is the last check before a filter is sent, and it does not
 // trust the rewrite before it: a row that reached it as is-empty on a text
 // column would be sent as IS NULL, which finds none of the 23 blank rows NetBox's
-// lookup does (DATA-206), so it is refused — with a sentence that points at
+// lookup does, so it is refused — with a sentence that points at
 // what works — and never sent. Has any value, as the rewrite writes it, is
 // accepted where the column lists gt.
 func TestValidateFilters_RawEmptinessOnTextIsNeverSent(t *testing.T) {

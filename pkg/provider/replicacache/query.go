@@ -329,7 +329,7 @@ type expansion struct{ key, via, target string }
 // join key, a filter, the ordering — and an unprojected query ("All columns")
 // that reads rows expands every reference whose target has data, because
 // NetBox mode returns related names by default. The service pages the rows
-// first and joins only the keys on that page (DATA-404), so resolving all of
+// first and joins only the keys on that page, so resolving all of
 // them costs about what resolving none does: on a large replica's 12.9M-row
 // dcim/interfaces, all eight references on a 100-row page took 1.35 s, the
 // same as no expansion. A count-only query reads no rows and expands only

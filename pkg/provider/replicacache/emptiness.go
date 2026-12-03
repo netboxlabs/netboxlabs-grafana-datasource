@@ -14,7 +14,7 @@ import (
 // text field as "", and one that allows NULL, a device's name, holds both. The
 // replica's isnull is another question: measured on v1.40.1, ipam/ip-addresses
 // has 23 blank dns_name of 25, and dns_name__isnull=true finds none of them
-// (DATA-206 measured 0 of 6,824,570 blank device serials).
+// (on a large tenant it found 0 of 6,824,570 blank device serials).
 //
 // What the replica takes is a comparison, and on text it takes an empty value
 // (measured on the same rows: dns_name__gt= finds the 2 that have a value, and

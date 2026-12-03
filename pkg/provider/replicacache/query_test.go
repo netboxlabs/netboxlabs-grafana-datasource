@@ -1724,7 +1724,7 @@ func TestQuery_TextMatchSendsTheValueLiterally(t *testing.T) {
 	}
 }
 
-// DATA-408: on a replica that lists them, the anchored matches are pushed
+// On a replica that lists them (v1.37), the anchored matches are pushed
 // down under their wire names with the value bare (the service's operators
 // are literal and case-insensitive, like ilike), and the rows come back
 // through the usual path. The row sets assert the fake's emulation of the
@@ -1771,7 +1771,7 @@ func TestQuery_AnchoredTextMatchesArePushedDownWhenCatalogued(t *testing.T) {
 	}
 }
 
-// On a replica that lists only ilike (before DATA-408), a saved query with an
+// On a replica that lists only ilike (before v1.37), a saved query with an
 // anchored match is refused before anything is sent, with the reason naming
 // the match that works — never sent as a contains that matches more rows.
 func TestQuery_AnchoredTextMatchIsRefusedWhenTheCatalogueLacksIt(t *testing.T) {
@@ -1793,7 +1793,7 @@ func TestQuery_AnchoredTextMatchIsRefusedWhenTheCatalogueLacksIt(t *testing.T) {
 // operator vocabulary is the build's, not the entity's: on a replica whose
 // catalogue lists the anchored matches nowhere, a starts-with on an unfed
 // entity is refused before sending, like everywhere else — not sent to be
-// answered with a bare HTTP 400 once the entity is fed. On a DATA-408 build
+// answered with a bare HTTP 400 once the entity is fed. On a v1.37 build
 // it goes through, and the row route answers for itself.
 func TestQuery_AnchoredTextMatchOnAnUnfedEntityFollowsTheBuild(t *testing.T) {
 	spec := provider.QuerySpec{ObjectType: "dcim/platforms", Fields: []string{"name"},
@@ -1815,7 +1815,7 @@ func TestQuery_AnchoredTextMatchOnAnUnfedEntityFollowsTheBuild(t *testing.T) {
 	p = newTestProvider(t, f)
 	_, _ = p.Query(context.Background(), spec)
 	if _, ok := f.requestWith("dcim/platforms", "filter[name]__istartswith"); !ok {
-		t.Error("DATA-408 build: the request goes, and the service answers for the unfed entity")
+		t.Error("v1.37 build: the request goes, and the service answers for the unfed entity")
 	}
 }
 

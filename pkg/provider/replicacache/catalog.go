@@ -76,7 +76,7 @@ type column struct {
 	Name      string
 	Type      string // DuckDB vocabulary, verbatim: VARCHAR, BIGINT, BOOLEAN, …
 	Nullable  bool
-	Operators []string // eq gt lt in isnull; ilike on VARCHAR; istartswith iendswith iexact on VARCHAR from DATA-408; host on IP address columns from DATA-417
+	Operators []string // eq gt lt in isnull; ilike on VARCHAR; istartswith iendswith iexact on VARCHAR from v1.37; host on IP address columns from v1.38
 	Ref       *reference
 }
 
@@ -181,7 +181,7 @@ func (e entity) expandedColumns() []string {
 }
 
 // fieldTypeOf maps the catalogue's DuckDB type onto the seam's four types.
-// Timestamps are VARCHAR on every tenant today (DATA-250); when a tenant flips
+// Timestamps are VARCHAR on every tenant today; when a tenant flips
 // them to TIMESTAMP the column becomes time here without a code change.
 func fieldTypeOf(duck string) provider.FieldType {
 	t := strings.ToUpper(duck)

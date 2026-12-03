@@ -612,7 +612,7 @@ func refusedReason(reason, name, field string) string {
 	case "decimal":
 		return fmt.Sprintf("the replica stores %s as text with a fixed scale, so it cannot compare it as NetBox compares a number; %s", field, netboxModeAdvice)
 	case "date":
-		// Timestamps arrive as text and dates as a day count (DATA-250).
+		// Timestamps arrive as text and dates as a day count.
 		return fmt.Sprintf("the replica does not store %s as a date, so it cannot compare it as NetBox compares a date; %s", field, netboxModeAdvice)
 	case "contenttype":
 		return fmt.Sprintf("NetBox matches %s by content-type name, and the replica has no content-type names; %s", field, netboxModeAdvice)

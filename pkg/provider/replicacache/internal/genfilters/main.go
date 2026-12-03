@@ -282,8 +282,8 @@ func compact(v any) ([]byte, error) {
 // and django-filter's are named as the introspection reports them.
 var (
 	// refusedClasses are refused whatever they walk, with the reason that says
-	// why: the replica stores decimals and timestamps as text (DATA-457,
-	// DATA-250), so it cannot compare them as NetBox compares a number or a date;
+	// why: the replica stores decimals and timestamps as text, so it cannot
+	// compare them as NetBox compares a number or a date;
 	// it has no content-type names, and arrays, UUIDs and WWNs have no comparison
 	// it can reproduce.
 	refusedClasses = map[string]string{

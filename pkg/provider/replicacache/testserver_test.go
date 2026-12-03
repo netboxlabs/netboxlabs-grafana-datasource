@@ -379,7 +379,7 @@ func (f *fakeService) handle(w http.ResponseWriter, r *http.Request) {
 			}
 			// The catalogue is derived from the handler's own operator specs,
 			// so an operator it does not list is one the handler refuses — a
-			// build before DATA-408 answers istartswith this way.
+			// build before v1.37 answers istartswith this way.
 			if c.Operators != nil && !slices.Contains(c.Operators, op) {
 				writeErr(w, 400, "invalid filter operator: "+op)
 				return
@@ -395,7 +395,7 @@ func (f *fakeService) handle(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		// host (DATA-417) takes IP addresses with no mask or zone, and one bad
+		// host (v1.38) takes IP addresses with no mask or zone, and one bad
 		// element refuses the whole list, as the service does.
 		if op == "host" {
 			for _, h := range strings.Split(vs[0], ",") {
@@ -599,7 +599,7 @@ func matches(v interface{}, op, want string) bool {
 		// The service's ilike is a case-insensitive contains on the literal
 		// value; a % in the value is that character.
 		return strings.Contains(strings.ToLower(s), strings.ToLower(want))
-	// DATA-408: literal and case-insensitive like ilike, anchored.
+	// v1.37's anchored matches: literal and case-insensitive like ilike.
 	case "istartswith":
 		return strings.HasPrefix(strings.ToLower(s), strings.ToLower(want))
 	case "iendswith":
@@ -752,7 +752,7 @@ func (f *fakeService) addPrefixes(rows ...map[string]interface{}) {
 }
 
 // addAddressEntity adds ipam/ip-addresses as a replica with the host operator
-// (DATA-417) serves it: address is VARCHAR and lists host beside the text
+// (v1.38) serves it: address is VARCHAR and lists host beside the text
 // operators. withHost false is a build before host.
 func (f *fakeService) addAddressEntity(withHost bool) {
 	f.addEntity("ipam/ip-addresses", "id:BIGINT:pk", "address:VARCHAR")
@@ -880,8 +880,8 @@ type fakeReference struct {
 }
 
 // devicesSchema is a live replica's dcim/devices catalogue cut down to what the
-// tests exercise: text, number, boolean and VARCHAR-timestamp columns
-// (DATA-250), custom_field_data, the columns deviceFixture carries, and
+// tests exercise: text, number, boolean and VARCHAR-timestamp columns,
+// custom_field_data, the columns deviceFixture carries, and
 // references — available ones with and without a slug, and one whose target
 // has received no data.
 func devicesSchema() *fakeSchema {
@@ -941,12 +941,12 @@ func devicesSchema() *fakeSchema {
 
 func strp(s string) *string { return &s }
 
-// anchoredTextOperators are DATA-408's three operators: case-insensitive
+// anchoredTextOperators are v1.37's three operators: case-insensitive
 // starts-with, ends-with and exact match, literal like ilike, listed by the
 // catalogue on text columns only.
 var anchoredTextOperators = []string{"istartswith", "iendswith", "iexact"}
 
-// withAnchoredText is a replica-cache build that ships DATA-408: every VARCHAR
+// withAnchoredText is a replica-cache build from v1.37 on: every VARCHAR
 // column of every entity lists the three anchored matches beside ilike.
 func withAnchoredText(s *fakeSchema) *fakeSchema {
 	for path, e := range s.Entities {

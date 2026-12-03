@@ -13,9 +13,9 @@ import (
 
 // The operators replica-cache v1.40.1's catalogue lists, by column type
 // (GET /v1/_meta/schema on a replica of NetBox 4.4.10): every text column takes
-// the anchored matches beside ilike (DATA-408); numbers and booleans take the
+// the anchored matches beside ilike; numbers and booleans take the
 // comparisons and isnull. A prefix's prefix adds contains, an IP address's
-// address host (DATA-417).
+// address host.
 var (
 	v140NumberOps = []string{"eq", "gt", "lt", "in", "isnull"}
 	v140TextOps   = []string{"eq", "gt", "lt", "in", "isnull", "ilike", "istartswith", "iendswith", "iexact"}
@@ -253,7 +253,7 @@ func TestTranslate_IExactAcrossRows(t *testing.T) {
 	wantFilters(t, got, provider.Filter{Field: "name", Value: "core-1,core-2", Label: "name"})
 }
 
-// A replica-cache build before DATA-408 has no iexact: one name cannot be
+// A replica-cache build before v1.37 has no iexact: one name cannot be
 // compared as NetBox compares it, and the refusal says what to do. Several go
 // as equality there too, as they would on any build.
 func TestTranslate_IExactOnAnOlderBuild(t *testing.T) {

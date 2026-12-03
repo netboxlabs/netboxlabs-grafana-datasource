@@ -104,7 +104,7 @@ func TestQuery_NegationsMatchNetBoxExclude(t *testing.T) {
 }
 
 // The anchored text negations, on a replica whose catalogue has the anchored
-// matches (DATA-408).
+// matches (v1.37).
 func TestQuery_AnchoredTextNegations(t *testing.T) {
 	cases := []struct {
 		op, value string

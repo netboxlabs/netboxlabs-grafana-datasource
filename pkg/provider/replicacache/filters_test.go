@@ -46,7 +46,7 @@ func TestBuildFilterValues(t *testing.T) {
 			want:    map[string]string{"filter[name]__ilike": "50%"},
 		},
 		{
-			// DATA-408: the anchored and whole-value matches are separate
+			// From v1.37 the anchored and whole-value matches are separate
 			// operators with Django's lookup names, literal like ilike.
 			name:    "starts-with becomes istartswith, value bare",
 			filters: []provider.Filter{{Field: "name", Operator: "isw", Value: "core"}},
@@ -368,7 +368,7 @@ func TestSeamOperators_TranslateTheCatalogue(t *testing.T) {
 		// asked of the replica as a comparison with the empty string
 		// (TestSeamOperators_TextEmptiness).
 		{"nullable text", column{Type: "VARCHAR", Nullable: true, Operators: text}, []string{"", "n", "ic", "nic", "gt", "lt", "empty", "nempty"}},
-		// DATA-408: a replica that lists the anchored matches gets them offered,
+		// A replica that lists the anchored matches (v1.37) gets them offered,
 		// in the editor's tokens; one that lists only ilike does not (above).
 		{"text with the anchored matches", column{Type: "VARCHAR", Nullable: true, Operators: append(slices.Clone(text), "istartswith", "iendswith", "iexact")},
 			[]string{"", "n", "ic", "nic", "isw", "nisw", "iew", "niew", "ie", "nie", "gt", "lt", "empty", "nempty"}},
@@ -449,7 +449,7 @@ func TestValidateFilters_ExplainsTheTextMatchLimit(t *testing.T) {
 	}
 }
 
-// A replica that lists the anchored matches (DATA-408) takes them on the
+// A replica that lists the anchored matches (v1.37) takes them on the
 // columns it lists them for — stored text, and an expanded name whose target
 // column lists them — and on nothing else.
 func TestValidateFilters_AcceptsAnchoredMatchesTheCatalogueLists(t *testing.T) {
@@ -477,7 +477,7 @@ func TestValidateFilters_AcceptsAnchoredMatchesTheCatalogueLists(t *testing.T) {
 
 // The catalogue lists every served entity, so an expansion's target is
 // normally there; when it is not, the stand-in text column takes what the
-// BUILD offers — the anchored matches on a DATA-408 build — so a filter on it
+// BUILD offers — the anchored matches on a v1.37 build — so a filter on it
 // is neither refused for the wrong reason nor sent to a build that lacks it.
 func TestValidateFilters_StandInTargetFollowsTheBuild(t *testing.T) {
 	f := provider.Filter{Field: "site", Operator: "isw", Value: "dc-"}
@@ -485,7 +485,7 @@ func TestValidateFilters_StandInTargetFollowsTheBuild(t *testing.T) {
 	delete(anchored.Entities, "/v1/dcim/sites")
 	c := catalogFromFake(t, anchored)
 	if err := validateFilters([]provider.Filter{f}, c.Entities["dcim/devices"], c); err != nil {
-		t.Errorf("a DATA-408 build takes starts-with on a stand-in: %v", err)
+		t.Errorf("a v1.37 build takes starts-with on a stand-in: %v", err)
 	}
 	plain := devicesSchema()
 	delete(plain.Entities, "/v1/dcim/sites")

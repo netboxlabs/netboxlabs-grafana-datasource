@@ -140,7 +140,10 @@ func (s *scopeText) UnmarshalJSON(b []byte) error {
 		case map[string]any:
 			kind = "object"
 		}
-		return &json.UnmarshalTypeError{Value: kind, Type: reflect.TypeFor[string]()}
+		// The field is named here: since Go 1.27, encoding/json no longer adds
+		// the struct and field to an error an UnmarshalJSON method returns, and
+		// without them the refusal doesn't say which field was wrong.
+		return &json.UnmarshalTypeError{Value: kind, Type: reflect.TypeFor[string](), Struct: "queryModel", Field: "scope"}
 	}
 	return nil
 }

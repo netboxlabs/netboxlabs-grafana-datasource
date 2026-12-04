@@ -26,6 +26,8 @@
   `has_primary_ip`** as NetBox mode does, so one panel works in either mode.
 - **Topology, Topology edges and IP enrichment work in replica-cache mode.**
   Where cache mode differs from NetBox: `docs/REPLICA-CACHE.md`.
+- **Go 1.27.4 and the Grafana plugin SDK for Go 0.303.1**, its latest release. The
+  catalog flags an SDK more than two months old.
 
 ## 1.1.0 (2026-12-03)
 

@@ -37,11 +37,11 @@ jobs:
         id: package
         uses: grafana/plugin-actions/package-plugin@613a0361142648e6fecfd5f5719e5a283e7faf52 # main as of 2026-10-05, the commit that built v1.0.2
         with:
-          # The action defaults to Go 1.25 with GOTOOLCHAIN=local, and go.mod asks
+          # The action defaults to Go 1.25 with GOTOOLCHAIN=local, and go.mod asked
           # for 1.26.x, so mage failed before building anything on the first tag
           # (v1.0.0). Keep this on the same major.minor as go.mod's go directive;
           # CI uses go-version-file, which this action does not offer.
-          go-version: '1.26'
+          go-version: '1.27'
           node-version: '22'
           # Signs the archive with a Grafana access policy token (plugins:write),
           # kept in the secret GRAFANA_ACCESS_POLICY_TOKEN. With the secret unset

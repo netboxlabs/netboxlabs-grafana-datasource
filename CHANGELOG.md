@@ -4,6 +4,9 @@
 
 - **Go 1.27.4 and the Grafana plugin SDK for Go 0.303.1**, its latest release. The
   catalog flags an SDK more than two months old.
+- **npm dependencies updated for new advisories**: cross-spawn, dompurify,
+  minimatch and websocket-driver. None is in the shipped frontend, which does
+  not change.
 
 ## 1.1.0 (2026-12-03)
 

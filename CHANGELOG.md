@@ -3,8 +3,8 @@
 ## Unreleased
 
 - **Logs no longer carry NetBox's response body.** An upstream error is logged
-  with its HTTP status and the request's path only, without the body or the
-  query string.
+  with its HTTP status and the request's URL, without the body or the query
+  string.
 - **The README covers installing, configuring and using the plugin.** Building
   it, its tests and the demo stack moved to `CONTRIBUTING.md`.
 - **Go 1.27.4 and the Grafana plugin SDK for Go 0.303.1**, its latest release. The

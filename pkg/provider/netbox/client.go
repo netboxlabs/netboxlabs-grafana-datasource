@@ -141,11 +141,11 @@ func (c *Client) nextPageURL(current, next string) (string, error) {
 	}
 	cur, err := url.Parse(current)
 	if err != nil {
-		return "", fmt.Errorf("parse page URL: %w", pathOnly(err))
+		return "", fmt.Errorf("parse page URL: %w", trimURLError(err))
 	}
 	nx, err := url.Parse(next)
 	if err != nil {
-		return "", fmt.Errorf("parse NetBox's next link: %w", pathOnly(err))
+		return "", fmt.Errorf("parse NetBox's next link: %w", trimURLError(err))
 	}
 	if nx.RawQuery == "" {
 		return "", nil
@@ -231,7 +231,7 @@ func (c *Client) getJSON(ctx context.Context, rawURL string, out interface{}) er
 		return err
 	}
 	if err := json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("decode %s: %w", requestPath(rawURL), err)
+		return fmt.Errorf("decode %s: %w", requestURL(rawURL), err)
 	}
 	return nil
 }
@@ -258,14 +258,14 @@ func (c *Client) getListPage(ctx context.Context, rawURL string) (listPage, erro
 		n := len(arr)
 		return listPage{Count: &n, Results: arr}, nil
 	}
-	return listPage{}, fmt.Errorf("decode %s: %w", requestPath(rawURL), envErr)
+	return listPage{}, fmt.Errorf("decode %s: %w", requestURL(rawURL), envErr)
 }
 
 // getBytes performs an authenticated GET and returns the raw response body.
 func (c *Client) getBytes(ctx context.Context, rawURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, pathOnly(err)
+		return nil, trimURLError(err)
 	}
 	if c.origin == nil {
 		return nil, errNotAbsoluteURL
@@ -287,17 +287,18 @@ func (c *Client) getBytes(ctx context.Context, rawURL string) ([]byte, error) {
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// http.Client.Do returns a *url.Error, which renders `Get "<URL>":
-		// <cause>` with the URL cut to its path. No rawURL in the format string:
-		// that embedded the URL twice.
-		return nil, fmt.Errorf("request failed: %w", pathOnly(err))
+		// <cause>` with the URL trimmed (see requestURL). No rawURL in the
+		// format string: that embedded the URL twice.
+		return nil, fmt.Errorf("request failed: %w", trimURLError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
 		// io.ReadAll's error carries no URL of its own, so unlike the Do path
-		// above this one has to name the request, by its path as APIError does.
-		return nil, fmt.Errorf("read body %s: %w", requestPath(rawURL), err)
+		// above this one has to name the request, through requestURL as
+		// APIError does.
+		return nil, fmt.Errorf("read body %s: %w", requestURL(rawURL), err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, &APIError{Status: resp.StatusCode, URL: rawURL, Body: snippet(body)}
@@ -479,38 +480,39 @@ type APIError struct {
 	Body   string
 }
 
-// Error names the status and the request's path only. See requestPath.
+// Error names the status and the request, through requestURL, and nothing
+// NetBox sent back.
 func (e *APIError) Error() string {
-	if p := requestPath(e.URL); p != "" {
-		return fmt.Sprintf("netbox API %d for %s", e.Status, p)
-	}
-	return fmt.Sprintf("netbox API %d", e.Status)
+	return fmt.Sprintf("netbox API %d for %s", e.Status, requestURL(e.URL))
 }
 
-// requestPath is how an error names the request it reports: the URL's path,
-// which says which endpoint failed. The query string is what the user typed
-// into the query editor (on a batched IP-enrichment hop, ~6 KB of ?address=
-// parameters), userinfo is a credential, and a next link is text NetBox sent,
-// so none of them goes into an error's text, which is what the plugin logs.
-// The scheme and host are left out with them; a transport error's own cause
-// (`dial tcp <address>: …`) still names the address it dialed. An unparseable
-// URL names nothing.
-func requestPath(rawURL string) string {
+// unparseableURL stands in for a URL that doesn't parse, so an error doesn't
+// print it (it may be a next link NetBox sent) or claim it was empty.
+const unparseableURL = "(unparseable URL)"
+
+// requestURL is how an error names the request it reports: scheme, host and
+// path, which say which NetBox and which endpoint. The scheme and host are the
+// datasource's own setting. The query string is left out: it is what the user
+// typed into the query editor (on a batched IP-enrichment hop, ~6 KB of
+// ?address= parameters), and in a next link it is text NetBox sent. Userinfo,
+// a credential, and the fragment are left out with it. Nothing else ends up in
+// an error's text, which is what the plugin logs.
+func requestURL(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return ""
+		return unparseableURL
 	}
-	return u.EscapedPath()
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
 }
 
-// pathOnly cuts the URL of a *url.Error in err to its path (see requestPath).
-// Both a failed request and a URL that doesn't parse come back as one, and its
+// trimURLError trims the URL of a *url.Error in err (see requestURL). Both a
+// failed request and a URL that doesn't parse come back as one, and its
 // Error() prints the whole URL. The error keeps its type and its cause, which
 // is what retries and classification read.
-func pathOnly(err error) error {
+func trimURLError(err error) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {
-		ue.URL = requestPath(ue.URL)
+		ue.URL = requestURL(ue.URL)
 	}
 	return err
 }
@@ -559,9 +561,8 @@ func (p listPage) total() (int, bool) {
 //
 // The body inspection lives HERE, not in the plugin layer, because only this
 // package knows what NetBox's bodies mean — and because the body must not cross
-// the seam: it carries the request URL and up to 300 characters of upstream
-// response, neither of which belongs anywhere near a user-facing string.
-// Everything this returns is safe to render.
+// the seam: it stays in this package, out of Error() and out of anything
+// user-facing (see APIError). Everything this returns is safe to render.
 func (e *APIError) Classification() *provider.UpstreamError {
 	c := &provider.UpstreamError{Status: e.Status, Kind: provider.ErrorKindUpstream}
 	switch e.Status {

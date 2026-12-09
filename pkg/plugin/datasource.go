@@ -251,7 +251,7 @@ func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequ
 
 	msg, err := d.provider.HealthCheck(ctx)
 	if err != nil {
-		log.DefaultLogger.Warn("health check failed", "error", err)
+		log.DefaultLogger.Warn("health check failed", "error", sanitizeLog(err.Error()))
 		return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: healthErrorMessage(err, d.viaProxy)}, nil
 	}
 	return &backend.CheckHealthResult{Status: backend.HealthStatusOk, Message: msg}, nil

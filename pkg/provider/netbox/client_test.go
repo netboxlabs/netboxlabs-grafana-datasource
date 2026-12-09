@@ -314,13 +314,15 @@ func TestGetListPage_ShapeTolerant(t *testing.T) {
 	})
 }
 
-// TestAPIErrorNamesRequestByPathOnly: an APIError's text is what the plugin
-// logs, so it carries the status and the request's path and nothing NetBox
-// sent back. Grafana's catalog review of 1.1.0 asked that the response body
-// not be logged. The query string stays out too: it holds what the user typed
-// into the query editor, and on a batched IP-enrichment hop it is ~6 KB of
-// ?address= parameters. Classification still reads Body.
-func TestAPIErrorNamesRequestByPathOnly(t *testing.T) {
+// TestAPIErrorNamesRequestWithoutQueryOrBody: an APIError's text is what the
+// plugin logs, so it carries the status and the request's scheme, host and
+// path, and nothing NetBox sent back. Grafana's catalog review of 1.1.0 asked
+// that the response body not be logged. The query string stays out too: it
+// holds what the user typed into the query editor, and on a batched
+// IP-enrichment hop it is ~6 KB of ?address= parameters. The host stays in, so
+// a log with two NetBox datasources says which one failed. Classification
+// still reads Body.
+func TestAPIErrorNamesRequestWithoutQueryOrBody(t *testing.T) {
 	cases := []struct {
 		name string
 		err  *APIError
@@ -328,23 +330,23 @@ func TestAPIErrorNamesRequestByPathOnly(t *testing.T) {
 	}{
 		{
 			"body, query string and userinfo left out",
-			&APIError{Status: 400, URL: "http://user:pw@netbox.example/api/dcim/devices/?name=QUERY-MARKER&limit=100", Body: `{"name":["BODY-MARKER"]}`},
-			"netbox API 400 for /api/dcim/devices/",
+			&APIError{Status: 400, URL: "http://user:pw@netbox.example/api/dcim/devices/?name=QUERY-MARKER&limit=100#frag", Body: `{"name":["BODY-MARKER"]}`},
+			"netbox API 400 for http://netbox.example/api/dcim/devices/",
 		},
 		{
 			"a batched URL is its endpoint",
 			&APIError{Status: 500, URL: "http://netbox.example/api/ipam/ip-addresses/?" + strings.Repeat("address=10.0.0.1&", 400), Body: "boom"},
-			"netbox API 500 for /api/ipam/ip-addresses/",
+			"netbox API 500 for http://netbox.example/api/ipam/ip-addresses/",
 		},
 		{
-			"a base path is part of the path",
-			&APIError{Status: 404, URL: "https://example.com/netbox/api/dcim/sites/?limit=1"},
-			"netbox API 404 for /netbox/api/dcim/sites/",
+			"a base path and a port are kept",
+			&APIError{Status: 404, URL: "https://example.com:8443/netbox/api/dcim/sites/?limit=1"},
+			"netbox API 404 for https://example.com:8443/netbox/api/dcim/sites/",
 		},
 		{
-			"an unparseable URL is left out",
-			&APIError{Status: 502, URL: "http://[::1", Body: "BODY-MARKER"},
-			"netbox API 502",
+			"an unparseable URL is not printed",
+			&APIError{Status: 502, URL: "http://[::1/?name=QUERY-MARKER", Body: "BODY-MARKER"},
+			"netbox API 502 for " + unparseableURL,
 		},
 	}
 	for _, tc := range cases {
@@ -357,7 +359,7 @@ func TestAPIErrorNamesRequestByPathOnly(t *testing.T) {
 
 	// Wrapping keeps it that way: callers log fmt.Errorf("…: %w", err).
 	wrapped := fmt.Errorf("list devices: %w", cases[0].err).Error()
-	for _, leak := range []string{"BODY-MARKER", "QUERY-MARKER", "netbox.example", "pw@"} {
+	for _, leak := range []string{"BODY-MARKER", "QUERY-MARKER", "user:", "pw@", "frag"} {
 		if strings.Contains(wrapped, leak) {
 			t.Errorf("wrapped error carries %q: %q", leak, wrapped)
 		}
@@ -369,10 +371,10 @@ func TestAPIErrorNamesRequestByPathOnly(t *testing.T) {
 	}
 }
 
-// TestClientErrorsNamePathOnly covers the client's other errors: a body that
-// isn't JSON, and a request that never got an answer. Neither names the query
-// string, and the first carries none of the body.
-func TestClientErrorsNamePathOnly(t *testing.T) {
+// TestClientErrorsLeaveOutQuery covers the client's other errors: a body that
+// isn't JSON, a request that never got an answer, and URLs that don't parse.
+// None names the query string, and none carries any of the body.
+func TestClientErrorsLeaveOutQuery(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("<html>BODY-MARKER</html>"))
 	}))
@@ -393,8 +395,8 @@ func TestClientErrorsNamePathOnly(t *testing.T) {
 				t.Errorf("%s error carries %q: %q", name, leak, msg)
 			}
 		}
-		if !strings.Contains(msg, "/api/dcim/devices/") {
-			t.Errorf("%s error must still name the request's path: %q", name, msg)
+		if !strings.Contains(msg, srv.URL+"/api/dcim/devices/") {
+			t.Errorf("%s error must still name the request: %q", name, msg)
 		}
 	}
 	// The transport error keeps its type, so cause-matching still sees it.
@@ -416,6 +418,9 @@ func TestClientErrorsNamePathOnly(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), "QUERY-MARKER") {
 			t.Errorf("%s error carries the query string: %q", name, err.Error())
+		}
+		if !strings.Contains(err.Error(), unparseableURL) {
+			t.Errorf("%s error must say the URL didn't parse, not that it was empty: %q", name, err.Error())
 		}
 		if !errors.As(err, &ue) {
 			t.Errorf("%s error lost its *url.Error: %T", name, err)

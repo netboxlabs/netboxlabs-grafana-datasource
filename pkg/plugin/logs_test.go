@@ -16,9 +16,11 @@ import (
 	"github.com/netboxlabs/netboxlabs-grafana-datasource/pkg/provider/netbox"
 )
 
-// recordingLogger stands in for log.DefaultLogger and keeps every record as
-// the text a logger would write: an error argument is rendered by its Error().
+// recordingLogger stands in for log.DefaultLogger: it keeps every record as
+// the text a logger would write (an error argument is rendered by its Error())
+// and passes it on to the logger it replaced, so test output is unchanged.
 type recordingLogger struct {
+	next    log.Logger
 	mu      sync.Mutex
 	records []string
 }
@@ -29,29 +31,57 @@ func (l *recordingLogger) record(level, msg string, args ...any) {
 	l.records = append(l.records, fmt.Sprintf("%s %s %v", level, msg, args))
 }
 
-func (l *recordingLogger) Debug(msg string, args ...any)          { l.record("DEBUG", msg, args...) }
-func (l *recordingLogger) Info(msg string, args ...any)           { l.record("INFO", msg, args...) }
-func (l *recordingLogger) Warn(msg string, args ...any)           { l.record("WARN", msg, args...) }
-func (l *recordingLogger) Error(msg string, args ...any)          { l.record("ERROR", msg, args...) }
+func (l *recordingLogger) Debug(msg string, args ...any) {
+	l.record("DEBUG", msg, args...)
+	l.next.Debug(msg, args...)
+}
+
+func (l *recordingLogger) Info(msg string, args ...any) {
+	l.record("INFO", msg, args...)
+	l.next.Info(msg, args...)
+}
+
+func (l *recordingLogger) Warn(msg string, args ...any) {
+	l.record("WARN", msg, args...)
+	l.next.Warn(msg, args...)
+}
+
+func (l *recordingLogger) Error(msg string, args ...any) {
+	l.record("ERROR", msg, args...)
+	l.next.Error(msg, args...)
+}
+
 func (l *recordingLogger) With(...any) log.Logger                 { return l }
 func (l *recordingLogger) Level() log.Level                       { return log.Debug }
 func (l *recordingLogger) FromContext(context.Context) log.Logger { return l }
 
-func (l *recordingLogger) all() []string {
+// take returns the records kept so far and starts a new list.
+func (l *recordingLogger) take() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return append([]string(nil), l.records...)
+	out := l.records
+	l.records = nil
+	return out
 }
 
-// captureLogs swaps log.DefaultLogger for a recorder until the test ends. No
-// test in this package runs in parallel, so the swap is safe.
+var (
+	installRecorder sync.Once
+	recorder        *recordingLogger
+)
+
+// captureLogs installs the recorder as log.DefaultLogger, once for the
+// package's tests, and drops what it kept before. It is never swapped back:
+// some provider reads finish in the background after the call that started
+// them returns, and a later write to log.DefaultLogger would race with their
+// logging. The recorder passes every record on, so other tests are unaffected.
 func captureLogs(t *testing.T) *recordingLogger {
 	t.Helper()
-	prev := log.DefaultLogger
-	rec := &recordingLogger{}
-	log.DefaultLogger = rec
-	t.Cleanup(func() { log.DefaultLogger = prev })
-	return rec
+	installRecorder.Do(func() {
+		recorder = &recordingLogger{next: log.DefaultLogger}
+		log.DefaultLogger = recorder
+	})
+	recorder.take()
+	return recorder
 }
 
 // TestLogsCarryNoNetBoxResponseBody: Grafana's catalog review of 1.1.0 asked
@@ -96,7 +126,7 @@ func TestLogsCarryNoNetBoxResponseBody(t *testing.T) {
 				d.newRouter().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
 			}
 
-			records := logs.all()
+			records := logs.take()
 			if len(records) == 0 {
 				t.Fatal("nothing was logged: the test no longer reaches the log sites")
 			}

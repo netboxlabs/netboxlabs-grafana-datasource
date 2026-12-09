@@ -1,14 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.1.1 (2026-12-09)
 
 - **Logs no longer carry NetBox's response body.** An upstream error is logged
   with its HTTP status and the request's URL, without the body or the query
   string.
 - **The README covers installing, configuring and using the plugin.** Building
   it, its tests and the demo stack moved to `CONTRIBUTING.md`.
-- **Go 1.27.4 and the Grafana plugin SDK for Go 0.303.1**, its latest release. The
-  catalog flags an SDK more than two months old.
+- **Go 1.27.4 and the Grafana plugin SDK for Go 0.303.1.** The catalog flags an SDK
+  more than two months old.
 - **npm dependencies updated for new advisories**: cross-spawn, dompurify,
   minimatch and websocket-driver. None is in the shipped frontend, which does
   not change.

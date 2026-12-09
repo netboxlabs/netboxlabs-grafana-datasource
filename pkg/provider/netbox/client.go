@@ -492,11 +492,12 @@ const unparseableURL = "(unparseable URL)"
 
 // requestURL is how an error names the request it reports: scheme, host and
 // path, which say which NetBox and which endpoint. The scheme and host are the
-// datasource's own setting. The query string is left out: it is what the user
-// typed into the query editor (on a batched IP-enrichment hop, ~6 KB of
-// ?address= parameters), and in a next link it is text NetBox sent. Userinfo,
-// a credential, and the fragment are left out with it. Nothing else ends up in
-// an error's text, which is what the plugin logs.
+// datasource's own setting, except on a redirect the client refused, where
+// they are the Location NetBox sent. The query string is left out: it is what
+// the user typed into the query editor (on a batched IP-enrichment hop, ~6 KB
+// of ?address= parameters), and in a next link it is text NetBox sent.
+// Userinfo, a credential, and the fragment are left out with it. Nothing else
+// ends up in an error's text, which is what the plugin logs.
 func requestURL(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {

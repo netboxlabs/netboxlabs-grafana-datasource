@@ -867,10 +867,9 @@ func blamesAnotherParam(body string, sent url.Values) bool {
 // Reading it as a stream rather than json.Unmarshal-ing the whole thing is the
 // point, because the body handed to us is not the whole thing: APIError.Body has
 // already been through snippet(), which cuts it to 300 characters. A whole-body
-// unmarshal fails on
-// anything past that cut, and the failure degrades to "the projection was
-// rejected" — so the misattributed refetch survived for exactly the bodies this
-// check was written to catch.
+// unmarshal fails on anything past that cut, and the failure degrades to "the
+// projection was rejected" — so the misattributed refetch survived for exactly
+// the bodies this check was written to catch.
 //
 // That cut is NOT the "out of reach" that an earlier revision of this comment
 // claimed at ~40 bytes per parameter. A single invalid-choice error is 81 bytes

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,22 +65,22 @@ func (l *recordingLogger) take() []string {
 	return out
 }
 
-var (
-	installRecorder sync.Once
-	recorder        *recordingLogger
-)
+// recorder is log.DefaultLogger for every test in this package. TestMain
+// installs it before any test runs and it is never swapped: some provider
+// reads finish in the background after the call that started them returns,
+// and any later write to log.DefaultLogger would race with their logging. It
+// passes every record on, so tests that don't read it are unaffected.
+var recorder *recordingLogger
 
-// captureLogs installs the recorder as log.DefaultLogger, once for the
-// package's tests, and drops what it kept before. It is never swapped back:
-// some provider reads finish in the background after the call that started
-// them returns, and a later write to log.DefaultLogger would race with their
-// logging. The recorder passes every record on, so other tests are unaffected.
+func TestMain(m *testing.M) {
+	recorder = &recordingLogger{next: log.DefaultLogger}
+	log.DefaultLogger = recorder
+	os.Exit(m.Run())
+}
+
+// captureLogs drops what the recorder kept before, and returns it.
 func captureLogs(t *testing.T) *recordingLogger {
 	t.Helper()
-	installRecorder.Do(func() {
-		recorder = &recordingLogger{next: log.DefaultLogger}
-		log.DefaultLogger = recorder
-	})
 	recorder.take()
 	return recorder
 }

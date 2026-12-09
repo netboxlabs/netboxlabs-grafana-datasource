@@ -212,9 +212,9 @@ func canonicalIPOK(addr string) (string, bool) {
 	return host, false
 }
 
-// logChunkFailure records one degraded batch. Newlines are stripped for the
-// same reason pkg/plugin's sanitizeLog does it: an upstream error body must not
-// be able to forge extra log lines.
+// logChunkFailure records one degraded batch. The error goes through logSafe:
+// its text can carry a value that came from the user, and that must not be
+// able to forge extra log lines.
 func logChunkFailure(what string, chunkIdx, chunks, ips int, err error) {
 	log.DefaultLogger.Warn(
 		"ip-enrichment: "+what+" batch failed; the IPs it covers degrade to blank columns",

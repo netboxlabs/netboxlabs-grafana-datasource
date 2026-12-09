@@ -141,11 +141,11 @@ func (c *Client) nextPageURL(current, next string) (string, error) {
 	}
 	cur, err := url.Parse(current)
 	if err != nil {
-		return "", fmt.Errorf("parse page URL: %w", err)
+		return "", fmt.Errorf("parse page URL: %w", trimURLError(err))
 	}
 	nx, err := url.Parse(next)
 	if err != nil {
-		return "", fmt.Errorf("parse NetBox's next link: %w", err)
+		return "", fmt.Errorf("parse NetBox's next link: %w", trimURLError(err))
 	}
 	if nx.RawQuery == "" {
 		return "", nil
@@ -231,7 +231,7 @@ func (c *Client) getJSON(ctx context.Context, rawURL string, out interface{}) er
 		return err
 	}
 	if err := json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("decode %s: %w", truncateURL(rawURL), err)
+		return fmt.Errorf("decode %s: %w", requestURL(rawURL), err)
 	}
 	return nil
 }
@@ -258,14 +258,14 @@ func (c *Client) getListPage(ctx context.Context, rawURL string) (listPage, erro
 		n := len(arr)
 		return listPage{Count: &n, Results: arr}, nil
 	}
-	return listPage{}, fmt.Errorf("decode %s: %w", truncateURL(rawURL), envErr)
+	return listPage{}, fmt.Errorf("decode %s: %w", requestURL(rawURL), envErr)
 }
 
 // getBytes performs an authenticated GET and returns the raw response body.
 func (c *Client) getBytes(ctx context.Context, rawURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, trimURLError(err)
 	}
 	if c.origin == nil {
 		return nil, errNotAbsoluteURL
@@ -286,24 +286,19 @@ func (c *Client) getBytes(ctx context.Context, rawURL string) ([]byte, error) {
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		// No rawURL in the format string. http.Client.Do returns a *url.Error,
-		// whose own Error() already renders `Get "<rawURL>": <cause>` — adding it
-		// here embedded the URL TWICE. On a batched ip-enrichment hop that is two
-		// copies of a ~6 KB request line, measured at 12,480 characters with
-		// "address=" appearing 632 times and the actual cause ("connection
-		// refused") at the very tail, and it reached the user as a Grafana toast.
-		// Bounding the user-facing string is pkg/plugin.upstreamDetail's job; not
-		// doubling it first is this one's.
-		return nil, fmt.Errorf("request failed: %w", err)
+		// http.Client.Do returns a *url.Error, which renders `Get "<URL>":
+		// <cause>` with the URL trimmed (see requestURL). No rawURL in the
+		// format string: that embedded the URL twice.
+		return nil, fmt.Errorf("request failed: %w", trimURLError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
 		// io.ReadAll's error carries no URL of its own, so unlike the Do path
-		// above this one has to name the request — but through truncateURL, for
-		// the same reason APIError does.
-		return nil, fmt.Errorf("read body %s: %w", truncateURL(rawURL), err)
+		// above this one has to name the request, through requestURL as
+		// APIError does.
+		return nil, fmt.Errorf("read body %s: %w", requestURL(rawURL), err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, &APIError{Status: resp.StatusCode, URL: rawURL, Body: snippet(body)}
@@ -474,30 +469,58 @@ func (c *Client) BranchingInstalled(ctx context.Context) (installed bool, conclu
 }
 
 // APIError represents a non-2xx response from NetBox.
+//
+// Body is evidence for this package's own checks (Classification, which
+// parameters a 400 blames) and goes no further: Error() leaves it out, because
+// Error() is what the plugin logs, and a NetBox response body has no place in
+// Grafana's logs. Grafana's catalog review of 1.1.0 asked for exactly that.
 type APIError struct {
 	Status int
 	URL    string
 	Body   string
 }
 
+// Error names the status and the request, through requestURL, and nothing
+// NetBox sent back.
 func (e *APIError) Error() string {
-	return fmt.Sprintf("netbox API %d for %s: %s", e.Status, truncateURL(e.URL), e.Body)
+	return fmt.Sprintf("netbox API %d for %s", e.Status, requestURL(e.URL))
 }
 
-// truncateURL keeps the error message readable when the failed request was a
-// batched one. IP enrichment builds ~6 KB request lines (hundreds of repeated
-// ?address= / ?id= parameters), and this message reaches the user as a Grafana
-// error toast; the endpoint and the first parameters identify the request, the
-// remaining kilobytes only bury it. The kept length matches snippet()'s cap on
-// the body for the same reason.
-func truncateURL(u string) string {
-	const max = 300
-	if len(u) <= max {
-		return u
+// unparseableURL stands in for a URL that doesn't parse, so an error doesn't
+// print it (it may be a next link NetBox sent) or claim it was empty.
+const unparseableURL = "(unparseable URL)"
+
+// requestURL is how an error names the request it reports: scheme, host and
+// path, which say which NetBox and which endpoint. The scheme and host are the
+// datasource's own setting, except on a redirect the client refused, where
+// they are the Location NetBox sent. The query string is left out: it is what
+// the user typed into the query editor (on a batched IP-enrichment hop, ~6 KB
+// of ?address= parameters), and in a next link it is text NetBox sent.
+// Userinfo, a credential, and the fragment are left out with it. Nothing else
+// ends up in an error's text, which is what the plugin logs.
+func requestURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return unparseableURL
 	}
-	return u[:max] + "…"
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
 }
 
+// trimURLError trims the URL of a *url.Error in err (see requestURL). Both a
+// failed request and a URL that doesn't parse come back as one, and its
+// Error() prints the whole URL. The error keeps its type and its cause, which
+// is what retries and classification read.
+func trimURLError(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		ue.URL = requestURL(ue.URL)
+	}
+	return err
+}
+
+// snippet bounds what an APIError keeps of the body. The checks that read it
+// look at the start (an error token, a validation object's keys), so 300
+// characters is enough and a debug traceback isn't held in memory.
 func snippet(b []byte) string {
 	const max = 300
 	s := strings.TrimSpace(string(b))
@@ -539,9 +562,8 @@ func (p listPage) total() (int, bool) {
 //
 // The body inspection lives HERE, not in the plugin layer, because only this
 // package knows what NetBox's bodies mean — and because the body must not cross
-// the seam: it carries the request URL and up to 300 characters of upstream
-// response, neither of which belongs anywhere near a user-facing string.
-// Everything this returns is safe to render.
+// the seam: it stays in this package, out of Error() and out of anything
+// user-facing (see APIError). Everything this returns is safe to render.
 func (e *APIError) Classification() *provider.UpstreamError {
 	c := &provider.UpstreamError{Status: e.Status, Kind: provider.ErrorKindUpstream}
 	switch e.Status {

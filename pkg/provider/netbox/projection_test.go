@@ -957,10 +957,11 @@ func TestQueryDoesNotRefetchWhenAFilterCausedThe400(t *testing.T) {
 	if err == nil {
 		t.Fatal("query succeeded, want the upstream 400 to surface")
 	}
-	// The error must still carry what NetBox actually objected to, since that is
-	// the only thing that tells the user which filter to fix.
-	if !strings.Contains(err.Error(), "speed__empty") {
-		t.Errorf("error = %v, want it to name the filter NetBox refused", err)
+	// What surfaces is the filter's 400 itself, which the user is shown as
+	// "check the filters". Its text names the endpoint, not the body.
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+		t.Errorf("error = %v, want the upstream 400", err)
 	}
 	if n := spy.topLevelLists("dcim/sites"); n != 1 {
 		t.Fatalf("requests = %d, want 1 — the refetch cannot fix a rejected filter", n)

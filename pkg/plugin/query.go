@@ -896,8 +896,7 @@ func boundedDetail(u *provider.UpstreamError) string {
 }
 
 // maxUpstreamDetail bounds a user-supplied string echoed in a user-facing
-// error (an object type name). It matches netbox.snippet()'s and truncateURL's
-// cap for the same reason: these strings land side by side in the same
+// error (an object type name), so a long one doesn't bury the rest of the
 // Grafana toast.
 const maxUpstreamDetail = 300
 

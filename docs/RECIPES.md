@@ -10,7 +10,7 @@ usually **Join by field**, then lines the two tables up, and every series row ca
 NetBox context. Full transform reference:
 [JOIN-KEYS.md](./JOIN-KEYS.md).
 
-> Want a sandbox with everything pre-wired? See the [Demo](../README.md#demo):
+> Want a sandbox with everything pre-wired? See the [Demo](../CONTRIBUTING.md#demo):
 > `./demo/run.sh` brings up a real NetBox plus Prometheus, Loki and synthetic telemetry, all
 > labeled to match.
 

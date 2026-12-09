@@ -105,7 +105,7 @@ func (p *Provider) walkRowsPaged(ctx context.Context, endpoint string, q url.Val
 func withLimit(rawURL string, limit int) (string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return "", fmt.Errorf("parse page URL: %w", err)
+		return "", fmt.Errorf("parse page URL: %w", trimURLError(err))
 	}
 	q := u.Query()
 	q.Set("limit", strconv.Itoa(limit))

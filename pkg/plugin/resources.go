@@ -12,10 +12,27 @@ import (
 	"github.com/netboxlabs/netboxlabs-grafana-datasource/pkg/provider"
 )
 
-// sanitizeLog strips CR/LF from a user-derived value so it can't forge or inject
-// extra log lines (CodeQL: log entries created from user input).
+// logCRLF is sanitizeLog's second pass; see there.
+var logCRLF = strings.NewReplacer("\n", " ", "\r", " ")
+
+// sanitizeLog makes a value safe to put in a log record, as the netbox
+// provider's logSafe does (CodeQL: log entries created from user input). Every
+// control character becomes a space: CR and LF would forge a record, a bare CR
+// or an escape sequence rewrites a line in a terminal, and NUL can confuse a
+// log shipper. A space rather than nothing, so two words either side of one
+// stay two words.
+//
+// The CR/LF Replacer after the Map changes no byte. It is there for CodeQL,
+// whose go/log-injection query treats a strings.Replacer removing "\n" and
+// "\r" as a sanitizer and does not look inside the Map's closure.
 func sanitizeLog(s string) string {
-	return strings.NewReplacer("\n", "", "\r", "").Replace(s)
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+	return logCRLF.Replace(s)
 }
 
 // newRouter wires the resource endpoints consumed by the frontend query editor

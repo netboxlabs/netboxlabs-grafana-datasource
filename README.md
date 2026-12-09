@@ -69,8 +69,6 @@ from Prometheus, Loki, Mimir, InfluxDB or anything else, turning `device="leaf1"
 - **Grafana 12.3 or later** (the plugin's `grafanaDependency`; CI runs the e2e
   tests on versions from 12.3 to the latest release, and on nightly).
 
-Re-verify any NetBox version locally with [`demo/compat-check.sh`](https://github.com/netboxlabs/netboxlabs-grafana-datasource/blob/main/demo/compat-check.sh).
-
 ## Configuration
 
 Add the data source (**Connections → Data sources → NetBox**) and set:

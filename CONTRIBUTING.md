@@ -52,6 +52,10 @@ interpreter, not the binary itself).
   NetBox, frame typing & data links, QueryData, resource routes, health.
 - **Frontend** (`npm run test:ci`): variable mapping, template interpolation, query gating.
 - **E2E** (`npm run e2e`): `@grafana/plugin-e2e` (Playwright) config & query editor smoke.
+- **NetBox versions** ([`demo/compat-check.sh`](./demo/compat-check.sh)): boots each NetBox
+  4.x minor in turn and checks health, a devices query, annotations and IP enrichment
+  through Grafana. Pass one version (`./demo/compat-check.sh v4.6.4-5.0.1`) to check
+  just that one.
 
 ## Demo
 

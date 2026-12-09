@@ -231,7 +231,7 @@ func (c *Client) getJSON(ctx context.Context, rawURL string, out interface{}) er
 		return err
 	}
 	if err := json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("decode %s: %w", truncateURL(rawURL), err)
+		return fmt.Errorf("decode %s: %w", requestPath(rawURL), err)
 	}
 	return nil
 }
@@ -258,7 +258,7 @@ func (c *Client) getListPage(ctx context.Context, rawURL string) (listPage, erro
 		n := len(arr)
 		return listPage{Count: &n, Results: arr}, nil
 	}
-	return listPage{}, fmt.Errorf("decode %s: %w", truncateURL(rawURL), envErr)
+	return listPage{}, fmt.Errorf("decode %s: %w", requestPath(rawURL), envErr)
 }
 
 // getBytes performs an authenticated GET and returns the raw response body.
@@ -286,14 +286,15 @@ func (c *Client) getBytes(ctx context.Context, rawURL string) ([]byte, error) {
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		// No rawURL in the format string. http.Client.Do returns a *url.Error,
-		// whose own Error() already renders `Get "<rawURL>": <cause>` — adding it
-		// here embedded the URL TWICE. On a batched ip-enrichment hop that is two
-		// copies of a ~6 KB request line, measured at 12,480 characters with
-		// "address=" appearing 632 times and the actual cause ("connection
-		// refused") at the very tail, and it reached the user as a Grafana toast.
-		// Bounding the user-facing string is pkg/plugin.upstreamDetail's job; not
-		// doubling it first is this one's.
+		// http.Client.Do returns a *url.Error, whose Error() renders
+		// `Get "<URL>": <cause>`. Its URL is cut to the path (see requestPath)
+		// so the logged text names the endpoint without the query string; the
+		// error keeps its type and cause, which is what classification reads.
+		// No rawURL in the format string either: that embedded the URL twice.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			ue.URL = requestPath(ue.URL)
+		}
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -301,9 +302,8 @@ func (c *Client) getBytes(ctx context.Context, rawURL string) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
 		// io.ReadAll's error carries no URL of its own, so unlike the Do path
-		// above this one has to name the request — but through truncateURL, for
-		// the same reason APIError does.
-		return nil, fmt.Errorf("read body %s: %w", truncateURL(rawURL), err)
+		// above this one has to name the request, by its path as APIError does.
+		return nil, fmt.Errorf("read body %s: %w", requestPath(rawURL), err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, &APIError{Status: resp.StatusCode, URL: rawURL, Body: snippet(body)}
@@ -474,30 +474,42 @@ func (c *Client) BranchingInstalled(ctx context.Context) (installed bool, conclu
 }
 
 // APIError represents a non-2xx response from NetBox.
+//
+// Body is evidence for this package's own checks (Classification, which
+// parameters a 400 blames) and goes no further: Error() leaves it out, because
+// Error() is what the plugin logs, and a NetBox response body has no place in
+// Grafana's logs. Grafana's catalog review of 1.1.0 asked for exactly that.
 type APIError struct {
 	Status int
 	URL    string
 	Body   string
 }
 
+// Error names the status and the request's path only. See requestPath.
 func (e *APIError) Error() string {
-	return fmt.Sprintf("netbox API %d for %s: %s", e.Status, truncateURL(e.URL), e.Body)
-}
-
-// truncateURL keeps the error message readable when the failed request was a
-// batched one. IP enrichment builds ~6 KB request lines (hundreds of repeated
-// ?address= / ?id= parameters), and this message reaches the user as a Grafana
-// error toast; the endpoint and the first parameters identify the request, the
-// remaining kilobytes only bury it. The kept length matches snippet()'s cap on
-// the body for the same reason.
-func truncateURL(u string) string {
-	const max = 300
-	if len(u) <= max {
-		return u
+	if p := requestPath(e.URL); p != "" {
+		return fmt.Sprintf("netbox API %d for %s", e.Status, p)
 	}
-	return u[:max] + "…"
+	return fmt.Sprintf("netbox API %d", e.Status)
 }
 
+// requestPath is how an error names the request it reports: the URL's path,
+// which says which endpoint failed. The scheme and host are the datasource's
+// own setting, userinfo is a credential, and the query string is what the user
+// typed into the query editor (on a batched IP-enrichment hop, ~6 KB of
+// ?address= parameters), so all of them stay out of error text and therefore
+// out of the logs. An unparseable URL names nothing.
+func requestPath(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return u.EscapedPath()
+}
+
+// snippet bounds what an APIError keeps of the body. The checks that read it
+// look at the start (an error token, a validation object's keys), so 300
+// characters is enough and a debug traceback isn't held in memory.
 func snippet(b []byte) string {
 	const max = 300
 	s := strings.TrimSpace(string(b))

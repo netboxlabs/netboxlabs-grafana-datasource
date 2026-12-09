@@ -866,8 +866,8 @@ func blamesAnotherParam(body string, sent url.Values) bool {
 //
 // Reading it as a stream rather than json.Unmarshal-ing the whole thing is the
 // point, because the body handed to us is not the whole thing: APIError.Body has
-// already been through snippet(), which cuts it to 300 characters so the log
-// line and the Grafana toast stay readable. A whole-body unmarshal fails on
+// already been through snippet(), which cuts it to 300 characters. A whole-body
+// unmarshal fails on
 // anything past that cut, and the failure degrades to "the projection was
 // rejected" — so the misattributed refetch survived for exactly the bodies this
 // check was written to catch.

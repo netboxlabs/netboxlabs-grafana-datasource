@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Logs no longer carry NetBox's response body.** An upstream error is logged
+  with its HTTP status and the request's path only, without the body or the
+  query string.
 - **Go 1.27.4 and the Grafana plugin SDK for Go 0.303.1**, its latest release. The
   catalog flags an SDK more than two months old.
 

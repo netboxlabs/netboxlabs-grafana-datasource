@@ -2,8 +2,11 @@ package netbox
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -311,30 +314,92 @@ func TestGetListPage_ShapeTolerant(t *testing.T) {
 	})
 }
 
-// TestAPIErrorTruncatesURL guards the user-facing side of a batched failure.
-// Grafana surfaces this message in an error toast, and ip-enrichment builds
-// ~6 KB request lines (hundreds of repeated ?address= / ?id= parameters), so an
-// untruncated URL buries the status and body under kilobytes of query string.
-func TestAPIErrorTruncatesURL(t *testing.T) {
-	long := "http://netbox.example/api/ipam/ip-addresses/?" +
-		strings.Repeat("address=10.0.0.1&", 400)
-	msg := (&APIError{Status: 500, URL: long, Body: "boom"}).Error()
+// TestAPIErrorNamesRequestByPathOnly: an APIError's text is what the plugin
+// logs, so it carries the status and the request's path and nothing NetBox
+// sent back. Grafana's catalog review of 1.1.0 asked that the response body
+// not be logged. The query string stays out too: it holds what the user typed
+// into the query editor, and on a batched IP-enrichment hop it is ~6 KB of
+// ?address= parameters. Classification still reads Body.
+func TestAPIErrorNamesRequestByPathOnly(t *testing.T) {
+	cases := []struct {
+		name string
+		err  *APIError
+		want string
+	}{
+		{
+			"body, query string and userinfo left out",
+			&APIError{Status: 400, URL: "http://user:pw@netbox.example/api/dcim/devices/?name=QUERY-MARKER&limit=100", Body: `{"name":["BODY-MARKER"]}`},
+			"netbox API 400 for /api/dcim/devices/",
+		},
+		{
+			"a batched URL is its endpoint",
+			&APIError{Status: 500, URL: "http://netbox.example/api/ipam/ip-addresses/?" + strings.Repeat("address=10.0.0.1&", 400), Body: "boom"},
+			"netbox API 500 for /api/ipam/ip-addresses/",
+		},
+		{
+			"a base path is part of the path",
+			&APIError{Status: 404, URL: "https://example.com/netbox/api/dcim/sites/?limit=1"},
+			"netbox API 404 for /netbox/api/dcim/sites/",
+		},
+		{
+			"an unparseable URL is left out",
+			&APIError{Status: 502, URL: "http://[::1", Body: "BODY-MARKER"},
+			"netbox API 502",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.err.Error(); got != tc.want {
+				t.Errorf("Error() = %q, want %q", got, tc.want)
+			}
+		})
+	}
 
-	if len(msg) > 600 {
-		t.Errorf("error message is %d bytes; a toast must not carry the whole batched URL", len(msg))
+	// Wrapping keeps it that way: callers log fmt.Errorf("…: %w", err).
+	wrapped := fmt.Errorf("list devices: %w", cases[0].err).Error()
+	for _, leak := range []string{"BODY-MARKER", "QUERY-MARKER", "netbox.example", "pw@"} {
+		if strings.Contains(wrapped, leak) {
+			t.Errorf("wrapped error carries %q: %q", leak, wrapped)
+		}
 	}
-	if !strings.Contains(msg, "500") || !strings.Contains(msg, "boom") {
-		t.Errorf("truncation must not cost the status or the body: %q", msg)
+	// Classification is unaffected: it reads the body, not the text.
+	branch := &APIError{Status: 400, URL: "http://netbox.example/api/dcim/devices/", Body: `{"detail":"Invalid branch identifier"}`}
+	if k := branch.Classification().Kind; k != provider.ErrorKindInvalidBranch {
+		t.Errorf("classification lost the body: kind %q", k)
 	}
-	if !strings.Contains(msg, "ipam/ip-addresses") {
-		t.Errorf("the endpoint must survive truncation, it is what identifies the request: %q", msg)
-	}
-	if !strings.Contains(msg, "…") {
-		t.Errorf("a truncated URL must say so: %q", msg)
-	}
+}
 
-	short := "http://netbox.example/api/dcim/devices/?limit=100"
-	if got := (&APIError{Status: 404, URL: short, Body: "nope"}).Error(); !strings.Contains(got, short) {
-		t.Errorf("a short URL must be left intact, got %q", got)
+// TestClientErrorsNamePathOnly covers the client's other errors: a body that
+// isn't JSON, and a request that never got an answer. Neither names the query
+// string, and the first carries none of the body.
+func TestClientErrorsNamePathOnly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("<html>BODY-MARKER</html>"))
+	}))
+	c := NewClient(srv.URL, "t", &http.Client{Timeout: 5 * time.Second})
+	target := srv.URL + "/api/dcim/devices/?name=QUERY-MARKER"
+
+	_, decodeErr := c.getListPage(context.Background(), target)
+	srv.Close()
+	_, transportErr := c.getListPage(context.Background(), target)
+
+	for name, err := range map[string]error{"decode": decodeErr, "transport": transportErr} {
+		if err == nil {
+			t.Fatalf("%s: expected an error", name)
+		}
+		msg := err.Error()
+		for _, leak := range []string{"BODY-MARKER", "QUERY-MARKER"} {
+			if strings.Contains(msg, leak) {
+				t.Errorf("%s error carries %q: %q", name, leak, msg)
+			}
+		}
+		if !strings.Contains(msg, "/api/dcim/devices/") {
+			t.Errorf("%s error must still name the request's path: %q", name, msg)
+		}
+	}
+	// The transport error keeps its type, so cause-matching still sees it.
+	var ue *url.Error
+	if !errors.As(transportErr, &ue) {
+		t.Errorf("transport error lost its *url.Error: %T", transportErr)
 	}
 }

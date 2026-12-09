@@ -133,12 +133,21 @@ func TestResource_Branching_ProviderNotCapable(t *testing.T) {
 	}
 }
 
+// sanitizeLog replaces every control character with a space, as the netbox
+// provider's logSafe does, so a value can't forge a log line (CR, LF), rewrite
+// one in a terminal (a bare CR, an escape sequence) or confuse a log shipper
+// (NUL), and two words either side of one stay two words.
 func TestSanitizeLog(t *testing.T) {
-	if got := sanitizeLog("dcim/devices\ninjected=evil\r"); got != "dcim/devicesinjected=evil" {
-		t.Errorf("sanitizeLog = %q, want CR/LF stripped", got)
+	cases := map[string]string{
+		"dcim/devices\ninjected=evil\r": "dcim/devices injected=evil ",
+		"a\x00b\x1b[31mc\x7fd\te":       "a b [31mc d e",
+		"ipam/prefixes":                 "ipam/prefixes",
+		"naïve/ünïcode":                 "naïve/ünïcode",
 	}
-	if got := sanitizeLog("ipam/prefixes"); got != "ipam/prefixes" {
-		t.Errorf("sanitizeLog changed a clean value: %q", got)
+	for in, want := range cases {
+		if got := sanitizeLog(in); got != want {
+			t.Errorf("sanitizeLog(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 

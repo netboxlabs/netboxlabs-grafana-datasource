@@ -141,11 +141,11 @@ func (c *Client) nextPageURL(current, next string) (string, error) {
 	}
 	cur, err := url.Parse(current)
 	if err != nil {
-		return "", fmt.Errorf("parse page URL: %w", err)
+		return "", fmt.Errorf("parse page URL: %w", pathOnly(err))
 	}
 	nx, err := url.Parse(next)
 	if err != nil {
-		return "", fmt.Errorf("parse NetBox's next link: %w", err)
+		return "", fmt.Errorf("parse NetBox's next link: %w", pathOnly(err))
 	}
 	if nx.RawQuery == "" {
 		return "", nil
@@ -265,7 +265,7 @@ func (c *Client) getListPage(ctx context.Context, rawURL string) (listPage, erro
 func (c *Client) getBytes(ctx context.Context, rawURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, pathOnly(err)
 	}
 	if c.origin == nil {
 		return nil, errNotAbsoluteURL
@@ -286,16 +286,10 @@ func (c *Client) getBytes(ctx context.Context, rawURL string) ([]byte, error) {
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		// http.Client.Do returns a *url.Error, whose Error() renders
-		// `Get "<URL>": <cause>`. Its URL is cut to the path (see requestPath)
-		// so the logged text names the endpoint without the query string; the
-		// error keeps its type and cause, which is what classification reads.
-		// No rawURL in the format string either: that embedded the URL twice.
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			ue.URL = requestPath(ue.URL)
-		}
-		return nil, fmt.Errorf("request failed: %w", err)
+		// http.Client.Do returns a *url.Error, which renders `Get "<URL>":
+		// <cause>` with the URL cut to its path. No rawURL in the format string:
+		// that embedded the URL twice.
+		return nil, fmt.Errorf("request failed: %w", pathOnly(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -494,17 +488,31 @@ func (e *APIError) Error() string {
 }
 
 // requestPath is how an error names the request it reports: the URL's path,
-// which says which endpoint failed. The scheme and host are the datasource's
-// own setting, userinfo is a credential, and the query string is what the user
-// typed into the query editor (on a batched IP-enrichment hop, ~6 KB of
-// ?address= parameters), so all of them stay out of error text and therefore
-// out of the logs. An unparseable URL names nothing.
+// which says which endpoint failed. The query string is what the user typed
+// into the query editor (on a batched IP-enrichment hop, ~6 KB of ?address=
+// parameters), userinfo is a credential, and a next link is text NetBox sent,
+// so none of them goes into an error's text, which is what the plugin logs.
+// The scheme and host are left out with them; a transport error's own cause
+// (`dial tcp <address>: …`) still names the address it dialed. An unparseable
+// URL names nothing.
 func requestPath(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return ""
 	}
 	return u.EscapedPath()
+}
+
+// pathOnly cuts the URL of a *url.Error in err to its path (see requestPath).
+// Both a failed request and a URL that doesn't parse come back as one, and its
+// Error() prints the whole URL. The error keeps its type and its cause, which
+// is what retries and classification read.
+func pathOnly(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		ue.URL = requestPath(ue.URL)
+	}
+	return err
 }
 
 // snippet bounds what an APIError keeps of the body. The checks that read it

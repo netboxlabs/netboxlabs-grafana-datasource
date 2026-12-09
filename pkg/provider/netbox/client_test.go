@@ -402,4 +402,23 @@ func TestClientErrorsNamePathOnly(t *testing.T) {
 	if !errors.As(transportErr, &ue) {
 		t.Errorf("transport error lost its *url.Error: %T", transportErr)
 	}
+
+	// A next link NetBox sent that doesn't parse: the parse error would
+	// otherwise print the link, which is response text with the query string.
+	malformed := "http://netbox.example/api/dcim/devices/%zz/?name=QUERY-MARKER&offset=50"
+	_, nextErr := c.nextPageURL(target, malformed)
+	_, curErr := c.nextPageURL(malformed, "http://netbox.example/api/dcim/devices/?offset=50")
+	_, limitErr := withLimit(malformed, 10)
+	_, reqErr := c.getListPage(context.Background(), malformed)
+	for name, err := range map[string]error{"next link": nextErr, "page URL": curErr, "withLimit": limitErr, "request": reqErr} {
+		if err == nil {
+			t.Fatalf("%s: expected a parse error", name)
+		}
+		if strings.Contains(err.Error(), "QUERY-MARKER") {
+			t.Errorf("%s error carries the query string: %q", name, err.Error())
+		}
+		if !errors.As(err, &ue) {
+			t.Errorf("%s error lost its *url.Error: %T", name, err)
+		}
+	}
 }

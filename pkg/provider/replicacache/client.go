@@ -34,9 +34,10 @@ const (
 	// package constant by the plugin layer.
 	MaxLimit = 10000
 
-	// maxSnippet bounds any upstream text kept on an error. Response bodies and
-	// URLs never reach user-facing strings (see APIError.Classification), but
-	// they do reach logs, and an unbounded body in a log line is its own problem.
+	// maxSnippet bounds the upstream text an APIError keeps for this package's
+	// own checks. That text reaches neither user-facing strings (see
+	// APIError.Classification) nor logs (see APIError.Error); the bound keeps
+	// what a failed request holds on to small.
 	maxSnippet = 300
 
 	// queryBudget is the longest request this datasource sends: 16 KB of
@@ -86,11 +87,16 @@ func NewClient(base, token, netboxID string, httpClient *http.Client) *Client {
 func (c *Client) BaseURL() string { return c.base }
 
 // APIError is a non-2xx response from replica-cache.
+//
+// Body and Message are evidence for this package's own checks (Classification,
+// the cursor restart, the schema route's 404) and go no further: Error() leaves
+// them out, because Error() is what the plugin logs, and a log line should not
+// carry what the service sent back. Grafana's catalog review of 1.1.0 asked for
+// exactly that. The NetBox client follows the same rule.
 type APIError struct {
 	Status int
 	URL    string
-	// Body is the response snippet. It stays inside this package: see
-	// Classification, which is what crosses the provider seam.
+	// Body is the response snippet.
 	Body string
 	// Message is the "error" field the service returns on a failure
 	// ({"error":"unknown column: foo"}), when the body was JSON in that shape.
@@ -99,10 +105,33 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
-	if e.Message != "" {
-		return fmt.Sprintf("replica-cache API %d for %s: %s", e.Status, truncate(e.URL), e.Message)
+	return fmt.Sprintf("replica-cache API %d for %s", e.Status, requestURL(e.URL))
+}
+
+// unparseableURL stands in for a URL that does not parse, which requestURL
+// cannot trim and so does not repeat.
+const unparseableURL = "(unparseable URL)"
+
+// requestURL is rawURL as it appears in error text: scheme, host and path. The
+// query string is left out because it carries the filters the user typed, and
+// so are userinfo and the fragment. The host stays, since it is the
+// datasource's own setting and says which cache failed.
+func requestURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return unparseableURL
 	}
-	return fmt.Sprintf("replica-cache API %d for %s: %s", e.Status, truncate(e.URL), e.Body)
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
+}
+
+// trimURLError rewrites the URL a *url.Error carries (net/http returns one from
+// NewRequest and Do) to requestURL's form. The error keeps its type and cause.
+func trimURLError(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		ue.URL = requestURL(ue.URL)
+	}
+	return err
 }
 
 // Classification reports this failure in the seam's backend-agnostic terms.
@@ -269,8 +298,8 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out interfa
 		// unclassified it renders as "Cannot reach NetBox" — wrong twice over:
 		// nothing was attempted, and the setting at fault is the cache's own.
 		return &TransportError{
-			Op:      "building a request for " + truncate(raw),
-			Err:     err,
+			Op:      "building a request for " + requestURL(raw),
+			Err:     trimURLError(err),
 			Message: "The replica-cache URL could not be used to build a request. Check it for typos — a stray percent sign or an unclosed bracket is enough.",
 		}
 	}
@@ -280,7 +309,7 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out interfa
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return &TransportError{Op: "requesting " + truncate(raw), Err: err}
+		return &TransportError{Op: "requesting " + requestURL(raw), Err: trimURLError(err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -291,11 +320,11 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out interfa
 	if err != nil {
 		// A body that stops mid-read is the same class of failure: the service
 		// never finished answering.
-		return &TransportError{Op: "reading response from " + truncate(raw), Err: err}
+		return &TransportError{Op: "reading response from " + requestURL(raw), Err: err}
 	}
 	if int64(len(body)) > maxBodyBytes {
 		return &TransportError{
-			Op:      "reading response from " + truncate(raw),
+			Op:      "reading response from " + requestURL(raw),
 			Err:     errOversizedBody,
 			Message: "Replica cache returned a response larger than 64 MiB. Narrow the query with filters or a smaller limit.",
 		}
@@ -317,7 +346,7 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out interfa
 		// fallback as "Couldn't reach NetBox", which is wrong twice over: we
 		// reached it, and it was not NetBox.
 		return &TransportError{
-			Op:      "decoding response from " + truncate(raw),
+			Op:      "decoding response from " + requestURL(raw),
 			Err:     err,
 			Message: "Replica cache returned a response that could not be read. The service is reachable but answered with something unexpected.",
 		}
@@ -353,7 +382,7 @@ func (c *Client) listOnce(ctx context.Context, entity string, q url.Values, curs
 		// response that contradicts itself.
 		if n := *page.Count; n < 0 || len(*page.Results) > n {
 			return listPage{}, &TransportError{
-				Op:      "reading response from " + truncate(c.base+"/v1/"+entity),
+				Op:      "reading response from " + requestURL(c.base+"/v1/"+entity),
 				Err:     errInconsistentCount,
 				Message: "Replica cache returned a response whose row count contradicts its total. The service is reachable but answered with something unexpected.",
 			}
@@ -364,7 +393,7 @@ func (c *Client) listOnce(ctx context.Context, entity string, q url.Values, curs
 		// different service behind the URL. Accepting it would report zero for
 		// count queries and quietly drop the truncation notice.
 		return listPage{}, &TransportError{
-			Op:      "reading response from " + truncate(c.base+"/v1/"+entity),
+			Op:      "reading response from " + requestURL(c.base+"/v1/"+entity),
 			Err:     errMalformedEnvelope,
 			Message: "Replica cache returned a response in an unexpected shape. Check that the replica-cache URL points at the service and not at a proxy or error page.",
 		}
@@ -555,7 +584,7 @@ func (c *Client) walkOn(ctx context.Context, entity string, q url.Values, s scan
 		// contradicting itself has no such growth, and is refused.
 		if w.scanned > w.maxTotal {
 			return walked{}, &TransportError{
-				Op:      "reading response from " + truncate(c.base+"/v1/"+entity),
+				Op:      "reading response from " + requestURL(c.base+"/v1/"+entity),
 				Err:     errInconsistentCount,
 				Message: "Replica cache returned more rows than any page's total said existed. The service is reachable but answered with something unexpected.",
 			}
@@ -576,7 +605,7 @@ func (c *Client) walkOn(ctx context.Context, entity string, q url.Values, s scan
 		// absent cursor.
 		if w.seenCursors[page.NextCursor] {
 			return walked{}, &TransportError{
-				Op:      "reading response from " + truncate(c.base+"/v1/"+entity),
+				Op:      "reading response from " + requestURL(c.base+"/v1/"+entity),
 				Err:     errCursorNotAdvancing,
 				Message: "Replica cache returned the same pagination cursor twice, so the results would repeat rather than continue. The service is reachable but answered with something unexpected.",
 			}

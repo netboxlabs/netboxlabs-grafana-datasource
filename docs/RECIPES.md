@@ -517,10 +517,11 @@ interface at each end:
   WHERE r.device IS NULL OR b.device_interface_id < b.peer_interface_id
   ```
 
-  The `<> ''` filters drop cable rows before the join, which would otherwise pair
-  every cable row with every other. The `LEFT JOIN` keeps a link to a device
-  outside the filter, which has only one row. The ids are text, so `<` compares
-  them as text; it still keeps exactly one row of each pair.
+  It lists cable paths and wireless links. Cable rows (physical mode) have no
+  interface ids, so the `<> ''` filters drop them before the join, which would
+  otherwise pair every cable row with every other. The `LEFT JOIN` keeps a link
+  to a device outside the filter, which has only one row. The ids are text, so `<`
+  compares them as text; it still keeps exactly one row of each pair.
 
 ## Beyond joins
 

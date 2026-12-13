@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Topology edges name the interface at each end.** New columns
+  `device_interface`, `device_interface_id`, `peer_interface` and
+  `peer_interface_id` tell parallel links apart and join a link to its traffic.
+  They are filled for cable paths and wireless links, and empty on physical cable rows.
 - **Go 1.27.5 and golang.org/x/net 0.64.0.** They fix six Go advisories from
   2026-12-08, all reachable from the backend's code.
 

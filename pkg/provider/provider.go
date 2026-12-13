@@ -392,6 +392,14 @@ type GraphEdge struct {
 	Label  string `json:"label"`
 	// Kind tags the edge source: "path" | "cable" | "wireless".
 	Kind string `json:"kind"`
+	// The interface at each end: Source* on the Source device, Target* on the
+	// Target device. Set for "path" and "wireless" edges, which join two
+	// interfaces; empty for "cable" edges, whose ends can be patch-panel ports.
+	// Parallel links between the same two devices differ only here.
+	SourceInterface   string `json:"sourceInterface,omitempty"`
+	SourceInterfaceID string `json:"sourceInterfaceId,omitempty"`
+	TargetInterface   string `json:"targetInterface,omitempty"`
+	TargetInterfaceID string `json:"targetInterfaceId,omitempty"`
 }
 
 // Graph is a device/link topology.

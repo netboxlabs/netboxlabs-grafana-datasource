@@ -480,16 +480,23 @@ func TestTopology_PhysicalCablesCarryNoInterfaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cables, wireless := 0, 0
 	for _, e := range g.Edges {
 		switch e.Kind {
 		case "cable":
+			cables++
 			if e.SourceInterface != "" || e.SourceInterfaceID != "" || e.TargetInterface != "" || e.TargetInterfaceID != "" {
 				t.Errorf("cable edge %s carries interfaces: %s", e.ID, edgeEnds(e))
 			}
 		case "wireless":
+			wireless++
 			if got, want := edgeEnds(e), "4:wlan0#130 -> 5:wlan1#131"; got != want {
 				t.Errorf("wireless edge = %q, want %q", got, want)
 			}
 		}
+	}
+	// The checks above only bite on edges that exist: an empty graph would pass.
+	if cables != 4 || wireless != 1 {
+		t.Errorf("checked %d cable and %d wireless edges, want 4 and 1", cables, wireless)
 	}
 }

@@ -510,16 +510,16 @@ interface at each end:
 
   ```sql
   SELECT b.device, b.device_interface, b.peer, b.peer_interface, b.link_kind
-  FROM B b
-  LEFT JOIN B r
+  FROM (SELECT * FROM B WHERE device_interface_id <> '') b
+  LEFT JOIN (SELECT * FROM B WHERE device_interface_id <> '') r
     ON r.device_interface_id = b.peer_interface_id
    AND r.peer_interface_id = b.device_interface_id
-  WHERE b.device_interface_id <> ''
-    AND (r.device IS NULL OR b.device_interface_id < b.peer_interface_id)
+  WHERE r.device IS NULL OR b.device_interface_id < b.peer_interface_id
   ```
 
-  The `LEFT JOIN` keeps a link to a device outside the filter, which has only one
-  row, and the `<> ''` test drops cable rows. The ids are text, so `<` compares
+  The `<> ''` filters drop cable rows before the join, which would otherwise pair
+  every cable row with every other. The `LEFT JOIN` keeps a link to a device
+  outside the filter, which has only one row. The ids are text, so `<` compares
   them as text; it still keeps exactly one row of each pair.
 
 ## Beyond joins

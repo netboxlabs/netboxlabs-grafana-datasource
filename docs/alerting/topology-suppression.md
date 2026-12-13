@@ -111,6 +111,11 @@ Set the Limit above your device count, or filter to the fabric the rule is about
 — a per-site rule usually should. A dashboard panel still renders the partial
 graph, with the gap stated as a notice.
 
+**B counts toward the SQL cell limit.** Grafana's `sql_expression_cell_limit`
+(100,000 input cells by default) counts rows × columns across **A** and **B**,
+and an edge row carries every column, the interface at each end included:
+Topology edges has no field picker. Filtering to the fabric keeps it small too.
+
 **An incomplete link set is refused too.** Truncation is about devices; this is
 about their links. If a link lookup fails or a device has more connections than
 one request can return, that device looks less connected than it is — which

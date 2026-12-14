@@ -219,22 +219,56 @@ func (p *Provider) wirelessEdges(ctx context.Context, inSet map[string]bool, nod
 			byID[l.ID] = l
 		}
 	}
-	var edges []provider.GraphEdge
+	var kept []link
+	var ifaceIDs []int
+	picked := map[string]bool{}
 	for _, id := range slices.Sorted(maps.Keys(byID)) {
 		l := byID[id]
-		if l.ADevice <= 0 || l.BDevice <= 0 {
-			continue
-		}
-		a, b := strconv.Itoa(l.ADevice), strconv.Itoa(l.BDevice)
-		if a == b || !provider.EdgeInScope(inSet, a, b, keepBoundary) {
+		if l.ADevice <= 0 || l.BDevice <= 0 || l.ADevice == l.BDevice {
 			continue
 		}
 		k := provider.LinkKey(l.A, l.B)
-		if seen[k] {
+		if !provider.EdgeInScope(inSet, strconv.Itoa(l.ADevice), strconv.Itoa(l.BDevice), keepBoundary) || seen[k] || picked[k] {
 			continue
 		}
-		seen[k] = true
-		edges = append(edges, provider.GraphEdge{ID: "w" + strconv.Itoa(l.ID), Source: a, Target: b, Kind: "wireless"})
+		picked[k] = true
+		kept = append(kept, l)
+		ifaceIDs = append(ifaceIDs, l.A, l.B)
+	}
+	if len(kept) == 0 {
+		return nil, incomplete
+	}
+	// The radios' names, which a link row does not carry, as NetBox mode reads
+	// them off the link's interfaces. A failure drops the wireless links as the
+	// reads above do, before marking them seen, so the logical view still draws
+	// each one as the path NetBox computes for it. An interface the replica
+	// does not hold yet (a snapshot still loading) leaves its name blank. One
+	// row per id, so the read is never capped.
+	slices.Sort(ifaceIDs)
+	rows, _, err := p.listByIDs(ctx, "dcim/interfaces", "id", intStrings(slices.Compact(ifaceIDs)), url.Values{"fields": {"id,name"}}, st)
+	if err != nil {
+		return nil, true
+	}
+	type radio struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+	}
+	radios, err := decodeRows[radio]("dcim/interfaces", rows)
+	if err != nil {
+		return nil, true
+	}
+	name := make(map[int]string, len(radios))
+	for _, r := range radios {
+		name[r.ID] = r.Name
+	}
+	edges := make([]provider.GraphEdge, 0, len(kept))
+	for _, l := range kept {
+		seen[provider.LinkKey(l.A, l.B)] = true
+		edges = append(edges, provider.GraphEdge{
+			ID: "w" + strconv.Itoa(l.ID), Source: strconv.Itoa(l.ADevice), Target: strconv.Itoa(l.BDevice), Kind: "wireless",
+			SourceInterface: name[l.A], SourceInterfaceID: strconv.Itoa(l.A),
+			TargetInterface: name[l.B], TargetInterfaceID: strconv.Itoa(l.B),
+		})
 	}
 	return edges, incomplete
 }
@@ -424,15 +458,16 @@ func (p *Provider) physicalEdges(ctx context.Context, inSet map[string]bool, nod
 // — so that its direction is the one NetBox mode draws.
 func (p *Provider) logicalEdges(ctx context.Context, inSet map[string]bool, nodeIDs []string, seen map[string]bool, keepBoundary bool, st *readStats) (_ []provider.GraphEdge, capped bool, _ error) {
 	rows, capped, err := p.listBatched(ctx, "dcim/interfaces", param("device_id", "in"), nodeIDs, 0, MaxLimit,
-		url.Values{param("_path_id", "isnull"): {"false"}, "fields": {"id,device_id,_path_id,_name"}}, st)
+		url.Values{param("_path_id", "isnull"): {"false"}, "fields": {"id,device_id,_path_id,_name,name"}}, st)
 	if err != nil {
 		return nil, false, err
 	}
 	type origin struct {
-		ID     int    `json:"id"`
-		Device int    `json:"device_id"`
-		Path   int    `json:"_path_id"`
-		Name   string `json:"_name"`
+		ID       int    `json:"id"`
+		Device   int    `json:"device_id"`
+		Path     int    `json:"_path_id"`
+		SortName string `json:"_name"`
+		Name     string `json:"name"`
 	}
 	rank := make(map[int]int, len(nodeIDs))
 	for i, id := range nodeIDs {
@@ -454,7 +489,7 @@ func (p *Provider) logicalEdges(ctx context.Context, inSet map[string]bool, node
 	// _name is the name NetBox sorts interfaces by (naturalized, compared
 	// bytewise), and the devices are in the order they were listed.
 	slices.SortStableFunc(origins, func(a, b origin) int {
-		return cmp.Or(cmp.Compare(rank[a.Device], rank[b.Device]), strings.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(rank[a.Device], rank[b.Device]), strings.Compare(a.SortName, b.SortName), cmp.Compare(a.ID, b.ID))
 	})
 	slices.Sort(pathIDs)
 	pathIDs = slices.Compact(pathIDs)
@@ -497,24 +532,27 @@ func (p *Provider) logicalEdges(ctx context.Context, inSet map[string]bool, node
 	slices.Sort(destIDs)
 	destIDs = slices.Compact(destIDs)
 
-	// The far interfaces' devices, wherever they are. One NetBox no longer
-	// has drops out, as NetBox drops a stale node from a path's endpoints.
-	destRows, more, err := p.listByIDs(ctx, "dcim/interfaces", "id", intStrings(destIDs), url.Values{"fields": {"id,device_id"}}, st)
+	// The far interfaces' devices and names, wherever they are. One NetBox no
+	// longer has drops out, as NetBox drops a stale node from a path's
+	// endpoints.
+	destRows, more, err := p.listByIDs(ctx, "dcim/interfaces", "id", intStrings(destIDs), url.Values{"fields": {"id,device_id,name"}}, st)
 	if err != nil {
 		return nil, false, err
 	}
 	capped = capped || more
-	deviceOf := map[int]int{}
+	type farEnd struct {
+		ID     int    `json:"id"`
+		Device int    `json:"device_id"`
+		Name   string `json:"name"`
+	}
+	farEnds := map[int]farEnd{}
 	for _, raw := range destRows {
-		var d struct {
-			ID     int `json:"id"`
-			Device int `json:"device_id"`
-		}
+		var d farEnd
 		if err := json.Unmarshal(raw, &d); err != nil {
 			return nil, false, &TransportError{Op: "reading dcim/interfaces", Err: err, Message: rowShapeGuidance}
 		}
 		if d.Device > 0 {
-			deviceOf[d.ID] = d.Device
+			farEnds[d.ID] = d
 		}
 	}
 
@@ -526,11 +564,11 @@ func (p *Provider) logicalEdges(ctx context.Context, inSet map[string]bool, node
 		}
 		a := strconv.Itoa(o.Device)
 		for _, n := range last {
-			d, ok := deviceOf[n.ObjectID]
+			far, ok := farEnds[n.ObjectID]
 			if !ok {
 				continue
 			}
-			b := strconv.Itoa(d)
+			b := strconv.Itoa(far.Device)
 			if a == b || !provider.EdgeInScope(inSet, a, b, keepBoundary) {
 				continue
 			}
@@ -539,7 +577,9 @@ func (p *Provider) logicalEdges(ctx context.Context, inSet map[string]bool, node
 				continue
 			}
 			seen[k] = true
-			edges = append(edges, provider.GraphEdge{ID: "p" + k, Source: a, Target: b, Kind: "path"})
+			edges = append(edges, provider.GraphEdge{ID: "p" + k, Source: a, Target: b, Kind: "path",
+				SourceInterface: o.Name, SourceInterfaceID: strconv.Itoa(o.ID),
+				TargetInterface: far.Name, TargetInterfaceID: strconv.Itoa(n.ObjectID)})
 		}
 	}
 	return edges, capped, nil

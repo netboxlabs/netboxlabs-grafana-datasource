@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -384,8 +385,13 @@ func (m topoModel) netboxAPI(t *testing.T) *netbox.Provider {
 		}
 		write(w, r, rows)
 	})
+	// A component's brief form, as NetBox nests it in a termination, a
+	// connected endpoint or a wireless link: its id, name and device.
 	object := func(c topoComp) map[string]interface{} {
 		o := map[string]interface{}{"id": c.id}
+		if c.name != "" {
+			o["name"] = c.name
+		}
 		if c.device > 0 {
 			o["device"] = map[string]interface{}{"id": c.device}
 		}
@@ -695,12 +701,14 @@ func TestTopology_PhysicalBreakoutCrossProduct(t *testing.T) {
 }
 
 // A path spliced through a patch panel's front and rear ports ends at the
-// far interface, and the edge joins the two devices, not the panel. Its
-// direction is the one NetBox mode sees first, reading interfaces by device
-// name: AMS1-access-01 before AMS1-leaf-02.
+// far interface, and the edge joins the two devices, not the panel, naming
+// the interface at each end rather than a panel port. Its direction is the
+// one NetBox mode sees first, reading interfaces by device name:
+// AMS1-access-01 before AMS1-leaf-02.
 func TestTopology_LogicalResolvesThroughPatchPanel(t *testing.T) {
 	g := cacheTopology(t, demoModel().fake(), provider.TopologySpec{})
-	want := provider.GraphEdge{ID: "p19-20", Source: "4", Target: "3", Kind: "path"}
+	want := provider.GraphEdge{ID: "p19-20", Source: "4", Target: "3", Kind: "path",
+		SourceInterface: "Ethernet3", SourceInterfaceID: "20", TargetInterface: "Ethernet3", TargetInterfaceID: "19"}
 	if e, ok := findEdge(g, "p19-20"); !ok || e != want {
 		t.Errorf("edge %+v %v, want %+v", e, ok, want)
 	}
@@ -736,7 +744,8 @@ func TestTopology_LogicalSkipsIncompleteInactiveAndCircuitEnd(t *testing.T) {
 // reports its far interface as the endpoint, and the edge joins the devices.
 func TestTopology_LogicalKeepsAPathThroughACircuit(t *testing.T) {
 	g := cacheTopology(t, demoModel().fake(), provider.TopologySpec{})
-	want := provider.GraphEdge{ID: "p37-40", Source: "17", Target: "18", Kind: "path"}
+	want := provider.GraphEdge{ID: "p37-40", Source: "17", Target: "18", Kind: "path",
+		SourceInterface: "eth2", SourceInterfaceID: "37", TargetInterface: "eth0", TargetInterfaceID: "40"}
 	if e, ok := findEdge(g, "p37-40"); !ok || e != want {
 		t.Errorf("edge %+v %v, want %+v", e, ok, want)
 	}
@@ -765,13 +774,18 @@ func TestTopology_WirelessInBothViewsDedupedAgainstPath(t *testing.T) {
 	wired := steps(at(nd(kIface, 23)), at(nd(kCable, 20)), at(nd(kIface, 24)))
 	m.paths = append(m.paths, topoPath{40, wired, true, true}, topoPath{41, reversed(wired), true, true})
 	// A second radio pair, its link written the other way round, so that the
-	// links' order is something to get right.
-	m.comps = append(m.comps, iface(25, 14, "wlan1", 0, "", 0), iface(26, 15, "wlan1", 0, "", 0))
+	// links' order, and which radio is whose, are something to get right.
+	m.comps = append(m.comps, iface(25, 14, "wlan2", 0, "", 0), iface(26, 15, "wlan3", 0, "", 0))
 	m.wireless = append(m.wireless, topoLink{2, 26, 25})
 	for _, connections := range []string{"physical", "logical"} {
 		nb, rc := bothModes(t, m, provider.TopologySpec{Connections: connections})
 		sameGraph(t, connections, nb, rc)
-		want := []provider.GraphEdge{{ID: "w1", Source: "14", Target: "15", Kind: "wireless"}, {ID: "w2", Source: "15", Target: "14", Kind: "wireless"}}
+		want := []provider.GraphEdge{
+			{ID: "w1", Source: "14", Target: "15", Kind: "wireless",
+				SourceInterface: "wlan0", SourceInterfaceID: "21", TargetInterface: "wlan0", TargetInterfaceID: "22"},
+			{ID: "w2", Source: "15", Target: "14", Kind: "wireless",
+				SourceInterface: "wlan3", SourceInterfaceID: "26", TargetInterface: "wlan2", TargetInterfaceID: "25"},
+		}
 		if len(rc.Edges) < 2 || !slices.Equal(rc.Edges[:2], want) {
 			t.Errorf("%s: edges %+v, want the wireless links first, in id order", connections, rc.Edges)
 		}
@@ -1062,6 +1076,68 @@ func TestTopology_WirelessReadFailureIsAWarning(t *testing.T) {
 		if len(g.Edges) < 10 {
 			t.Errorf("%s: %d edges; the wired links still draw", connections, len(g.Edges))
 		}
+	}
+}
+
+// The radios' names are a read of their own. When it fails, the wireless
+// links drop as when the link read fails, and before they are marked seen,
+// so the logical view draws the radio's link as the path NetBox computes for
+// it, as NetBox mode does when its wireless read fails.
+func TestTopology_WirelessNameReadFailureIsAWarning(t *testing.T) {
+	for _, connections := range []string{"physical", "logical"} {
+		f := demoModel().fake()
+		failed := false
+		f.afterRequest = func(entity string, q url.Values) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			switch {
+			case entity == "wireless/wireless-links" && q.Has(param("_interface_b_device_id", "in")):
+				f.failing = map[string]int{"dcim/interfaces": 503} // the next read: the names
+			case entity == "dcim/interfaces" && f.failing != nil:
+				failed = q.Get("fields") == "id,name"
+				f.failing = nil
+			}
+		}
+		g := cacheTopology(t, f, provider.TopologySpec{Connections: connections})
+		if !failed {
+			t.Fatalf("%s: the read that failed was not the radios' names", connections)
+		}
+		if !slices.Equal(g.Warnings, []string{provider.WirelessIncompleteWarning}) {
+			t.Errorf("%s: warnings %q, want the wireless warning alone", connections, g.Warnings)
+		}
+		if _, ok := findEdge(g, "w1"); ok {
+			t.Errorf("%s: a wireless edge from a names read that failed", connections)
+		}
+		_, drawn := findEdge(g, "p21-22")
+		if connections == "physical" && drawn || connections == "logical" && !drawn {
+			t.Errorf("%s: radio path drawn = %v", connections, drawn)
+		}
+	}
+}
+
+// NetBox keeps one wireless link per interface pair, and the edges do too: a
+// second row with the pair the other way round is not drawn again.
+func TestTopology_WirelessPairDrawnOnce(t *testing.T) {
+	m := demoModel()
+	m.wireless = append(m.wireless, topoLink{7, 22, 21})
+	g := cacheTopology(t, m.fake(), provider.TopologySpec{Connections: "physical"})
+	if _, ok := findEdge(g, "w7"); ok || !slices.Contains(edgeIDs(g), "w1") {
+		t.Errorf("edges %v, want w1 alone for the pair", edgeIDs(g))
+	}
+}
+
+// A radio the replica does not hold yet (a snapshot still loading) leaves its
+// name blank; the link still draws, with the id its row names.
+func TestTopology_WirelessRadioNotHeldLeavesItsNameBlank(t *testing.T) {
+	f := demoModel().fake()
+	f.entities["dcim/interfaces"] = slices.DeleteFunc(f.entities["dcim/interfaces"], func(r map[string]interface{}) bool {
+		return r["id"] == float64(22)
+	})
+	g := cacheTopology(t, f, provider.TopologySpec{Connections: "physical"})
+	want := provider.GraphEdge{ID: "w1", Source: "14", Target: "15", Kind: "wireless",
+		SourceInterface: "wlan0", SourceInterfaceID: "21", TargetInterfaceID: "22"}
+	if e, ok := findEdge(g, "w1"); !ok || e != want {
+		t.Errorf("edge %+v %v, want %+v", e, ok, want)
 	}
 }
 

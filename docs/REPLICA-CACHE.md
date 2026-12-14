@@ -451,7 +451,12 @@ from the replica's cable tables:
   through patch panels and circuits alike — has an edge to each far device; a
   path ending at a circuit termination or a provider network has none;
 - **wireless** links in both views; boundary peers, _connected only_ and the
-  incomplete-links warnings as in NetBox mode.
+  incomplete-links warnings as in NetBox mode;
+- **interfaces**: Topology edges' `device_interface`, `peer_interface` and their
+  ids name each end of a path or wireless link, and stay empty on a cable row,
+  as in NetBox mode. A wireless link's radios are named by one more read; a
+  radio the replica doesn't hold yet (a snapshot still loading) leaves its name
+  blank.
 
 A tenant with no wireless links or no patch panels gets a complete topology
 with no warning: an empty NetBox table is never fed to the replica, and is read

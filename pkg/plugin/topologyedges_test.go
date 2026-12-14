@@ -405,3 +405,88 @@ func TestTruncationMessageQuotesTheFetchedCount(t *testing.T) {
 		t.Errorf("want the fetched count in the message, got: %s", msg)
 	}
 }
+
+// interfaceRows indexes the frame by "device->peer" so a test can read one
+// row's interface columns without depending on row order.
+func interfaceRows(t *testing.T, f *data.Frame) map[string][4]string {
+	t.Helper()
+	devices, peers := colOf(t, f, "device"), colOf(t, f, "peer")
+	dIf, dID := colOf(t, f, "device_interface"), colOf(t, f, "device_interface_id")
+	pIf, pID := colOf(t, f, "peer_interface"), colOf(t, f, "peer_interface_id")
+	out := map[string][4]string{}
+	for i := range devices {
+		k := devices[i] + "->" + peers[i]
+		if _, dup := out[k]; dup {
+			t.Fatalf("two rows for %s; give each test edge its own device pair", k)
+		}
+		out[k] = [4]string{dIf[i], dID[i], pIf[i], pID[i]}
+	}
+	return out
+}
+
+// Each row names the interface on ITS device and the interface on its peer, so
+// the reverse row must swap them. Without the swap, spine1's row would claim
+// leaf1's port as its own and a traffic join on device + interface would read
+// the wrong counter.
+func TestTopologyEdgesCarriesInterfacesForBothEnds(t *testing.T) {
+	g := fabric()
+	g.Edges = []provider.GraphEdge{
+		{ID: "p100-101", Source: "1", Target: "2", Kind: "path",
+			SourceInterface: "Ethernet1", SourceInterfaceID: "100",
+			TargetInterface: "Ethernet49", TargetInterfaceID: "101"},
+		{ID: "w30", Source: "1", Target: "3", Kind: "wireless",
+			SourceInterface: "wlan0", SourceInterfaceID: "130",
+			TargetInterface: "wlan1", TargetInterfaceID: "131"},
+	}
+
+	rows := interfaceRows(t, buildTopologyEdgesFrame(g))
+	want := map[string][4]string{
+		"leaf1->spine1": {"Ethernet1", "100", "Ethernet49", "101"},
+		"spine1->leaf1": {"Ethernet49", "101", "Ethernet1", "100"},
+		"leaf1->spine2": {"wlan0", "130", "wlan1", "131"},
+		"spine2->leaf1": {"wlan1", "131", "wlan0", "130"},
+	}
+	for k, w := range want {
+		if rows[k] != w {
+			t.Errorf("%s = %v, want %v", k, rows[k], w)
+		}
+	}
+}
+
+// A raw cable can end on a patch-panel port, which is not an interface, so a
+// cable row leaves the interface columns empty rather than naming a port in a
+// column whose ids are interface ids.
+func TestTopologyEdgesLeavesInterfacesEmptyForCables(t *testing.T) {
+	g := fabric()
+	g.Edges = []provider.GraphEdge{{ID: "12", Source: "1", Target: "2", Kind: "cable"}}
+
+	rows := interfaceRows(t, buildTopologyEdgesFrame(g))
+	for k, r := range rows {
+		if r != ([4]string{}) {
+			t.Errorf("%s interface columns = %v, want all empty for a cable row", k, r)
+		}
+	}
+	if len(rows) != 2 {
+		t.Errorf("want both directions of the cable, got %v", rows)
+	}
+}
+
+// The boundary rule keeps only the row whose subject is in scope. When the
+// boundary device is the edge's Source, the surviving row is the reversed one,
+// and its interfaces must be reversed with it.
+func TestBoundaryPeerRowCarriesTheInScopeDevicesInterface(t *testing.T) {
+	g := &provider.Graph{
+		Nodes: []provider.GraphNode{
+			{ID: "1", Title: "spine1", Site: "AMS1", Role: "Spine"},
+			{ID: "9", Title: "core1", Site: "NYC1", Role: "Core", Boundary: true},
+		},
+		Edges: []provider.GraphEdge{{ID: "p7-8", Source: "9", Target: "1", Kind: "path",
+			SourceInterface: "et-0/0/7", SourceInterfaceID: "7",
+			TargetInterface: "Ethernet8", TargetInterfaceID: "8"}},
+	}
+
+	rows := interfaceRows(t, buildTopologyEdgesFrame(g))
+	if got, want := rows["spine1->core1"], [4]string{"Ethernet8", "8", "et-0/0/7", "7"}; got != want || len(rows) != 1 {
+		t.Errorf("rows = %v, want only spine1->core1 = %v", rows, want)
+	}
+}

@@ -349,14 +349,16 @@ func (p *Provider) logicalEdges(ctx context.Context, inSet map[string]bool, devi
 	var edges []provider.GraphEdge
 	for _, raw := range rows {
 		var i struct {
-			ID     int `json:"id"`
+			ID     int    `json:"id"`
+			Name   string `json:"name"`
 			Device struct {
 				ID int `json:"id"`
 			} `json:"device"`
 			EndpointsType string `json:"connected_endpoints_type"`
 			Reachable     bool   `json:"connected_endpoints_reachable"`
 			Endpoints     []struct {
-				ID     int `json:"id"`
+				ID     int    `json:"id"`
+				Name   string `json:"name"`
 				Device struct {
 					ID int `json:"id"`
 				} `json:"device"`
@@ -382,7 +384,9 @@ func (p *Provider) logicalEdges(ctx context.Context, inSet map[string]bool, devi
 				continue
 			}
 			seen[k] = true
-			edges = append(edges, provider.GraphEdge{ID: "p" + k, Source: a, Target: b, Kind: "path"})
+			edges = append(edges, provider.GraphEdge{ID: "p" + k, Source: a, Target: b, Kind: "path",
+				SourceInterface: i.Name, SourceInterfaceID: strconv.Itoa(i.ID),
+				TargetInterface: ep.Name, TargetInterfaceID: strconv.Itoa(ep.ID)})
 		}
 	}
 	return edges, capped, nil
@@ -474,13 +478,15 @@ func (p *Provider) wirelessEdges(ctx context.Context, inSet map[string]bool, see
 		var wl struct {
 			ID int `json:"id"`
 			A  struct {
-				ID     int `json:"id"`
+				ID     int    `json:"id"`
+				Name   string `json:"name"`
 				Device struct {
 					ID int `json:"id"`
 				} `json:"device"`
 			} `json:"interface_a"`
 			B struct {
-				ID     int `json:"id"`
+				ID     int    `json:"id"`
+				Name   string `json:"name"`
 				Device struct {
 					ID int `json:"id"`
 				} `json:"device"`
@@ -498,7 +504,9 @@ func (p *Provider) wirelessEdges(ctx context.Context, inSet map[string]bool, see
 			continue
 		}
 		seen[k] = true
-		edges = append(edges, provider.GraphEdge{ID: "w" + strconv.Itoa(wl.ID), Source: a, Target: b, Kind: "wireless"})
+		edges = append(edges, provider.GraphEdge{ID: "w" + strconv.Itoa(wl.ID), Source: a, Target: b, Kind: "wireless",
+			SourceInterface: wl.A.Name, SourceInterfaceID: strconv.Itoa(wl.A.ID),
+			TargetInterface: wl.B.Name, TargetInterfaceID: strconv.Itoa(wl.B.ID)})
 	}
 	return edges, incomplete
 }

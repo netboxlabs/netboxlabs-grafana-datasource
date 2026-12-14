@@ -54,29 +54,29 @@ func mockTopologyNetBox(t *testing.T) *Provider {
 			return
 		}
 		_, _ = fmt.Fprint(w, `{"count":9,"next":null,"results":[
-			{"id":100,"device":{"id":1},"connected_endpoints_type":"dcim.interface","connected_endpoints_reachable":true,
-			 "connected_endpoints":[{"id":101,"device":{"id":2}}]},
-			{"id":101,"device":{"id":2},"connected_endpoints_type":"dcim.interface","connected_endpoints_reachable":true,
-			 "connected_endpoints":[{"id":100,"device":{"id":1}}]},
-			{"id":110,"device":{"id":1},"connected_endpoints_type":"dcim.interface","connected_endpoints_reachable":true,
-			 "connected_endpoints":[{"id":111,"device":{"id":2}}]},
-			{"id":111,"device":{"id":2},"connected_endpoints_type":"dcim.interface","connected_endpoints_reachable":true,
-			 "connected_endpoints":[{"id":110,"device":{"id":1}}]},
-			{"id":102,"device":{"id":1},"connected_endpoints_type":"dcim.interface","connected_endpoints_reachable":false,
-			 "connected_endpoints":[{"id":999,"device":{"id":5}}]},
-			{"id":103,"device":{"id":2},"connected_endpoints_type":"circuits.providernetwork","connected_endpoints_reachable":true,
+			{"id":100,"name":"Ethernet1","device":{"id":1},"connected_endpoints_type":"dcim.interface","connected_endpoints_reachable":true,
+			 "connected_endpoints":[{"id":101,"name":"Ethernet49","device":{"id":2}}]},
+			{"id":101,"name":"Ethernet49","device":{"id":2},"connected_endpoints_type":"dcim.interface","connected_endpoints_reachable":true,
+			 "connected_endpoints":[{"id":100,"name":"Ethernet1","device":{"id":1}}]},
+			{"id":110,"name":"Ethernet2","device":{"id":1},"connected_endpoints_type":"dcim.interface","connected_endpoints_reachable":true,
+			 "connected_endpoints":[{"id":111,"name":"Ethernet50","device":{"id":2}}]},
+			{"id":111,"name":"Ethernet50","device":{"id":2},"connected_endpoints_type":"dcim.interface","connected_endpoints_reachable":true,
+			 "connected_endpoints":[{"id":110,"name":"Ethernet2","device":{"id":1}}]},
+			{"id":102,"name":"Ethernet3","device":{"id":1},"connected_endpoints_type":"dcim.interface","connected_endpoints_reachable":false,
+			 "connected_endpoints":[{"id":999,"name":"eth99","device":{"id":5}}]},
+			{"id":103,"name":"Ethernet9","device":{"id":2},"connected_endpoints_type":"circuits.providernetwork","connected_endpoints_reachable":true,
 			 "connected_endpoints":[{"id":0,"device":{"id":0}}]},
-			{"id":130,"device":{"id":4},"connected_endpoints_type":"dcim.interface","connected_endpoints_reachable":true,
-			 "connected_endpoints":[{"id":131,"device":{"id":5}}]},
-			{"id":120,"device":{"id":4},"connected_endpoints_type":"dcim.interface","connected_endpoints_reachable":true,
-			 "connected_endpoints":[{"id":121,"device":{"id":5}}]},
-			{"id":121,"device":{"id":5},"connected_endpoints_type":"dcim.interface","connected_endpoints_reachable":true,
-			 "connected_endpoints":[{"id":120,"device":{"id":4}}]}
+			{"id":130,"name":"wlan0","device":{"id":4},"connected_endpoints_type":"dcim.interface","connected_endpoints_reachable":true,
+			 "connected_endpoints":[{"id":131,"name":"wlan1","device":{"id":5}}]},
+			{"id":120,"name":"eth0","device":{"id":4},"connected_endpoints_type":"dcim.interface","connected_endpoints_reachable":true,
+			 "connected_endpoints":[{"id":121,"name":"eth9","device":{"id":5}}]},
+			{"id":121,"name":"eth9","device":{"id":5},"connected_endpoints_type":"dcim.interface","connected_endpoints_reachable":true,
+			 "connected_endpoints":[{"id":120,"name":"eth0","device":{"id":4}}]}
 		]}`)
 	})
 	mux.HandleFunc("/api/wireless/wireless-links/", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprint(w, `{"count":1,"next":null,"results":[
-			{"id":30,"interface_a":{"id":130,"device":{"id":4}},"interface_b":{"id":131,"device":{"id":5}}}
+			{"id":30,"interface_a":{"id":130,"name":"wlan0","device":{"id":4}},"interface_b":{"id":131,"name":"wlan1","device":{"id":5}}}
 		]}`)
 	})
 	srv := httptest.NewServer(mux)
@@ -430,5 +430,73 @@ func TestTopology_OverflowingBatchIsSplitAndCablesDedup(t *testing.T) {
 	}
 	if g.Edges[0].ID != "50" {
 		t.Errorf("edge id = %q, want the cable id", g.Edges[0].ID)
+	}
+}
+
+// edgeEnds renders an edge as "device:interface#id -> device:interface#id", so
+// one string pins both which device each interface belongs to and its id.
+func edgeEnds(e provider.GraphEdge) string {
+	return fmt.Sprintf("%s:%s#%s -> %s:%s#%s", e.Source, e.SourceInterface, e.SourceInterfaceID,
+		e.Target, e.TargetInterface, e.TargetInterfaceID)
+}
+
+// Parallel links between the same two devices differ only in their interfaces,
+// so every interface-to-interface edge carries both, each on the side of the
+// device it belongs to. The data was already in the responses the topology
+// reads: the path's own interface and its connected endpoint, and a wireless
+// link's interface_a and interface_b.
+func TestTopology_LogicalEdgesCarryBothInterfaces(t *testing.T) {
+	p := mockTopologyNetBox(t)
+	g, err := p.Topology(context.Background(), provider.TopologySpec{Connections: "logical"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, e := range g.Edges {
+		got[e.ID] = edgeEnds(e)
+	}
+	want := map[string]string{
+		"p100-101": "1:Ethernet1#100 -> 2:Ethernet49#101",
+		"p110-111": "1:Ethernet2#110 -> 2:Ethernet50#111",
+		"w30":      "4:wlan0#130 -> 5:wlan1#131",
+		"p120-121": "4:eth0#120 -> 5:eth9#121",
+	}
+	for id, w := range want {
+		if got[id] != w {
+			t.Errorf("edge %s = %q, want %q", id, got[id], w)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("edges = %v, want exactly %v", got, want)
+	}
+}
+
+// A raw cable can end on a front or rear port, which is not an interface, so
+// cable edges carry no interfaces. The wireless edge in the same graph still
+// does: its ends are always interfaces.
+func TestTopology_PhysicalCablesCarryNoInterfaces(t *testing.T) {
+	p := mockTopologyNetBox(t)
+	g, err := p.Topology(context.Background(), provider.TopologySpec{Connections: "physical"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cables, wireless := 0, 0
+	for _, e := range g.Edges {
+		switch e.Kind {
+		case "cable":
+			cables++
+			if e.SourceInterface != "" || e.SourceInterfaceID != "" || e.TargetInterface != "" || e.TargetInterfaceID != "" {
+				t.Errorf("cable edge %s carries interfaces: %s", e.ID, edgeEnds(e))
+			}
+		case "wireless":
+			wireless++
+			if got, want := edgeEnds(e), "4:wlan0#130 -> 5:wlan1#131"; got != want {
+				t.Errorf("wireless edge = %q, want %q", got, want)
+			}
+		}
+	}
+	// The checks above only bite on edges that exist: an empty graph would pass.
+	if cables != 4 || wireless != 1 {
+		t.Errorf("checked %d cable and %d wireless edges, want 4 and 1", cables, wireless)
 	}
 }

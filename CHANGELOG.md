@@ -26,6 +26,12 @@
   `has_primary_ip`** as NetBox mode does, so one panel works in either mode.
 - **Topology, Topology edges and IP enrichment work in replica-cache mode.**
   Where cache mode differs from NetBox: `docs/REPLICA-CACHE.md`.
+- **Topology edges name the interface at each end.** Four new columns
+  (`device_interface`, `device_interface_id`, `peer_interface`, `peer_interface_id`)
+  tell parallel links apart. They add to a SQL expression's cell count, so a rule
+  near the limit may need a narrower Device filter.
+- **Go 1.27.5 and golang.org/x/net 0.64.0.** They fix six Go advisories from
+  2026-12-08, all reachable from the backend's code.
 
 ## 1.1.1 (2026-12-09)
 

@@ -99,12 +99,17 @@ func buildTopologyEdgesFrame(g *provider.Graph) *data.Frame {
 		byID[n.ID] = node{name: n.Title, role: n.Role, site: n.Site, boundary: n.Boundary}
 	}
 
+	// iface is one end's interface. Both fields are empty on a cable edge.
+	type iface struct{ name, id string }
+
 	var (
 		deviceIDs, devices, deviceRoles, deviceSites []string
 		peerIDs, peers, peerRoles, peerSites         []string
 		kinds                                        []string
+		deviceIfaces, deviceIfaceIDs                 []string
+		peerIfaces, peerIfaceIDs                     []string
 	)
-	add := func(aID, bID, kind string) {
+	add := func(aID, bID, kind string, aIf, bIf iface) {
 		a, aok := byID[aID]
 		b, bok := byID[bID]
 		// An edge to a device outside the node set has no name, role or site for
@@ -131,11 +136,17 @@ func buildTopologyEdgesFrame(g *provider.Graph) *data.Frame {
 		peerRoles = append(peerRoles, b.role)
 		peerSites = append(peerSites, b.site)
 		kinds = append(kinds, kind)
+		deviceIfaces = append(deviceIfaces, aIf.name)
+		deviceIfaceIDs = append(deviceIfaceIDs, aIf.id)
+		peerIfaces = append(peerIfaces, bIf.name)
+		peerIfaceIDs = append(peerIfaceIDs, bIf.id)
 	}
 
 	for _, e := range g.Edges {
-		add(e.Source, e.Target, e.Kind)
-		add(e.Target, e.Source, e.Kind)
+		src := iface{e.SourceInterface, e.SourceInterfaceID}
+		tgt := iface{e.TargetInterface, e.TargetInterfaceID}
+		add(e.Source, e.Target, e.Kind, src, tgt)
+		add(e.Target, e.Source, e.Kind, tgt, src)
 	}
 
 	frame := data.NewFrame("netbox_topology_edges",
@@ -153,6 +164,13 @@ func buildTopologyEdgesFrame(g *provider.Graph) *data.Frame {
 		// detecting that; they are not the join key because metrics carry names.
 		data.NewField("device_id", nil, deviceIDs),
 		data.NewField("peer_id", nil, peerIDs),
+		// The interface at each end tells parallel links apart and joins a link
+		// to its traffic on device + interface. Appended so existing columns keep
+		// their positions. Empty on cable rows: a cable can end on a panel port.
+		data.NewField("device_interface", nil, deviceIfaces),
+		data.NewField("device_interface_id", nil, deviceIfaceIDs),
+		data.NewField("peer_interface", nil, peerIfaces),
+		data.NewField("peer_interface_id", nil, peerIfaceIDs),
 	)
 	frame.Meta = &data.FrameMeta{
 		PreferredVisualization: data.VisTypeTable,

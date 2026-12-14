@@ -489,6 +489,47 @@ form carries only some fields (a site's has no region), so a column that can't
 exist, or a misspelled reference, comes back empty with a warning naming it, and
 an alert rule or SQL expression reading it fails with that warning.
 
+## Links and their interfaces
+
+A **Topology edges** query returns one row per link and direction. Besides
+`device`, `peer`, their roles, sites and ids, and `link_kind`, each row names the
+interface at each end:
+
+| device | device_interface | device_interface_id | peer   | peer_interface | peer_interface_id | link_kind |
+| ------ | ---------------- | ------------------- | ------ | -------------- | ----------------- | --------- |
+| leaf1  | Ethernet1        | 101                 | spine1 | Ethernet49     | 205               | path      |
+| leaf1  | Ethernet2        | 102                 | spine1 | Ethernet50     | 206               | path      |
+| spine1 | Ethernet49       | 205                 | leaf1  | Ethernet1      | 101               | path      |
+| spine1 | Ethernet50       | 206                 | leaf1  | Ethernet2      | 102               | path      |
+
+- **Parallel links differ only in their interfaces.** Join a link to its
+  traffic on device and interface, from either end.
+- **The names are NetBox's own** (`GigabitEthernet0/1`, not `Gi0/1`). If your
+  metrics use another form, normalize one side to match.
+- **Cable paths and wireless links carry them.** A path through patch panels or a
+  circuit names the interfaces at its two ends. With **Connections: physical**,
+  cable rows leave the four columns empty, because a cable can end on a
+  patch-panel port; wireless rows still carry them.
+- **A link appears once from each side** when both its devices match the
+  **Device filter**, and once when only one does. To list each link once, keep
+  one row of each pair in a [SQL expression](#joining-in-a-sql-expression), with
+  the Topology edges query as `B`:
+
+  ```sql
+  SELECT b.device, b.device_interface, b.peer, b.peer_interface, b.link_kind
+  FROM (SELECT * FROM B WHERE device_interface_id <> '') b
+  LEFT JOIN (SELECT * FROM B WHERE device_interface_id <> '') r
+    ON r.device_interface_id = b.peer_interface_id
+   AND r.peer_interface_id = b.device_interface_id
+  WHERE r.device IS NULL OR b.device_interface_id < b.peer_interface_id
+  ```
+
+  It lists cable paths and wireless links. Cable rows (physical mode) have no
+  interface ids, so the `<> ''` filters drop them before the join, which would
+  otherwise pair every cable row with every other. The `LEFT JOIN` keeps a link
+  to a device outside the filter, which has only one row. The ids are text, so `<`
+  compares them as text; it still keeps exactly one row of each pair.
+
 ## Beyond joins
 
 - **Dashboard variables:** variable type **Query** → NetBox datasource → object type

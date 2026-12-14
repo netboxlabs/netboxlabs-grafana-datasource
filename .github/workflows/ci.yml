@@ -225,6 +225,17 @@ jobs:
         run: |
           docker logs netboxlabs-datasource >& grafana-server.log
 
+      # The report holds a trace of each retried test, so a failure can be read
+      # after the run. It shows only the throwaway e2e stack: a stub NetBox and a
+      # fresh Grafana.
+      - name: Upload Playwright report
+        if: ${{ always() && steps.run-tests.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: playwright-report-${{ matrix.GRAFANA_IMAGE.NAME }}-${{ matrix.GRAFANA_IMAGE.VERSION }}
+          path: playwright-report/
+          retention-days: 5
+
       - name: Stop grafana docker
         run: docker compose -f docker-compose.yaml -f docker-compose.e2e.yaml down
 

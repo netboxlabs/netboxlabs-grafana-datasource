@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Go 1.27.5 and golang.org/x/net 0.64.0.** They fix six Go advisories from
+  2026-12-08, all reachable from the backend's code.
+
 ## 1.1.1 (2026-12-09)
 
 - **Logs no longer carry NetBox's response body.** An upstream error is logged

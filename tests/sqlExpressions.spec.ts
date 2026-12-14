@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { lt } from 'semver';
 
 import { deleteDashboard, importDashboard } from './fixtures/dashboards';
+import { openPanelEditor } from './fixtures/panels';
 
 // The SQL-expression path: NetBox inventory joined to a metrics table inside
 // Grafana. Nothing else guards it, and it is where a truncated NetBox result does
@@ -23,10 +24,13 @@ test.beforeEach(async ({ grafanaVersion }) => {
   test.skip(lt(grafanaVersion, '12.3.0'), 'SQL expressions are not available before the minimum supported version');
 });
 
-test('sql expression: a panel joins a metrics table to NetBox inventory', async ({ gotoPanelEditPage, request }) => {
+test('sql expression: a panel joins a metrics table to NetBox inventory', async ({
+  gotoPanelEditPage,
+  page,
+  request,
+}) => {
   const dashboard = await importDashboard(request, DASHBOARD);
-  const panelEditPage = await gotoPanelEditPage({ dashboard, id: '1' });
-  const response = await panelEditPage.refreshPanel();
+  const { panelEditPage, response } = await openPanelEditor(page, gotoPanelEditPage, dashboard, '1');
   expect(response.ok()).toBe(true);
   // What the truncation refusal below hangs on: Grafana marks the queries of a
   // panel that has expressions. If a Grafana release stops sending this, the

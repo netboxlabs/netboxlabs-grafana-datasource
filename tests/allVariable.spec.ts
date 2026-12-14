@@ -1,6 +1,7 @@
 import { test, expect } from '@grafana/plugin-e2e';
 
 import { deleteDashboard, importDashboard } from './fixtures/dashboards';
+import { openPanelEditor } from './fixtures/panels';
 
 // A variable whose Custom all value is $__all asks for "no filter" when All is
 // selected, instead of every option spelled out as a repeated NetBox parameter.
@@ -8,11 +9,11 @@ import { deleteDashboard, importDashboard } from './fixtures/dashboards';
 // token has to survive Grafana's interpolation and reach the backend as typed.
 test('variables: a Custom all value of $__all reaches the backend and drops the filter', async ({
   gotoPanelEditPage,
+  page,
   request,
 }) => {
   const dashboard = await importDashboard(request, 'netbox-all-variable.json');
-  const panelEditPage = await gotoPanelEditPage({ dashboard, id: '1' });
-  const response = await panelEditPage.refreshPanel();
+  const { panelEditPage, response } = await openPanelEditor(page, gotoPanelEditPage, dashboard, '1');
   expect(response.ok()).toBe(true);
 
   const sent = response.request().postDataJSON().queries[0].filters;

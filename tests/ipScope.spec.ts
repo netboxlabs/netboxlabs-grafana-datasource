@@ -2,6 +2,7 @@ import { test, expect } from '@grafana/plugin-e2e';
 import { lt } from 'semver';
 
 import { deleteDashboard, importDashboard } from './fixtures/dashboards';
+import { openPanelEditor } from './fixtures/panels';
 
 // The scope source of ip-enrichment: one row per address NetBox holds in a
 // prefix, joined against a flow table's source IP in a SQL expression. This is
@@ -13,10 +14,14 @@ test.beforeEach(async ({ grafanaVersion }) => {
   test.skip(lt(grafanaVersion, '12.3.0'), 'SQL expressions are not available before the minimum supported version');
 });
 
-test('ip scope: a panel joins flows to every address in a NetBox prefix', async ({ gotoPanelEditPage, request }) => {
+test('ip scope: a panel joins flows to every address in a NetBox prefix', async ({
+  gotoPanelEditPage,
+  page,
+  request,
+}) => {
   const dashboard = await importDashboard(request, 'netbox-ip-scope.json');
-  const panelEditPage = await gotoPanelEditPage({ dashboard, id: '1' });
-  await expect(panelEditPage.refreshPanel()).toBeOK();
+  const { panelEditPage, response } = await openPanelEditor(page, gotoPanelEditPage, dashboard, '1');
+  await expect(response).toBeOK();
   await expect(panelEditPage.panel.fieldNames).toContainText(['src_ip', 'bps', 'device', 'interface']);
   // 10.0.0.1 and .2 are leaf1's; 203.0.113.7 is outside the scope and survives
   // the LEFT JOIN with blank NetBox columns instead of failing the expression.

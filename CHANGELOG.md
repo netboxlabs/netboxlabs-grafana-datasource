@@ -6,6 +6,8 @@
   IPv4-mapped input no longer misses the prefixes that hold the address.
 - **An alert table that matches nothing evaluates empty, in both modes.** It
   used to fail with `value field … not found`.
+- **The topology node graph says when it is partial**: the device limit and
+  any links it could not read, as the Topology edges table already did.
 - **Replica-cache mode** reads a replica-cache (v1.35+) instead of NetBox's
   REST API, for large instances. No annotations, tags, contacts or branches.
 - **Replica-cache filters are NetBox's**: names, lookups and meaning. A filter

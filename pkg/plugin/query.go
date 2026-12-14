@@ -365,8 +365,10 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, c consumer)
 		for _, f := range frames {
 			f.RefID = q.RefID
 		}
-		// The nodes frame carries the graph's notes (a replica's "Data as of"),
-		// as a table carries a result's.
+		// The nodes frame says what the edges table says: the device cap and
+		// any links that could not be read, then the graph's notes (a replica's
+		// "Data as of"), as a table carries a result's.
+		frames[0].Meta.Notices = append(frames[0].Meta.Notices, graphNotices(graph)...)
 		frames[0].Meta.Notices = append(frames[0].Meta.Notices, noteNotices(graph.Notes)...)
 		return backend.DataResponse{Frames: frames}
 	}

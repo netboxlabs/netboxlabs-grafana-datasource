@@ -1339,9 +1339,11 @@ func (p *Provider) applyPrefixColumns(ctx context.Context, row map[string]interf
 			return err
 		}
 		results = append(results, page.Results...)
-		next = ""
-		if page.Next != nil {
-			next = *page.Next
+		if page.Next == nil {
+			break
+		}
+		if next, err = p.client.nextPageURL(next, *page.Next); err != nil {
+			return err
 		}
 	}
 	best := pickLongestPrefix(results)

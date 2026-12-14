@@ -2,7 +2,7 @@ import { test, expect } from '@grafana/plugin-e2e';
 
 test('smoke: should render config editor', async ({ createDataSourceConfigPage, page }) => {
   await createDataSourceConfigPage({ type: 'netboxlabs-netbox-datasource' });
-  await expect(page.getByLabel('URL', { exact: true })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'URL', exact: true })).toBeVisible();
   await expect(page.getByText('API token')).toBeVisible();
 });
 

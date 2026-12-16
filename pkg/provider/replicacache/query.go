@@ -66,6 +66,12 @@ func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provide
 	// an RD, an address — which only the target's table holds, so its values
 	// are looked up there (relatednames.go) and it is sent on the foreign key,
 	// as the ids they name: not expanded, nor counted as the name.
+	// The tag filter is joined through the assignments by the replica, so the
+	// tag is checked first, as NetBox's form checks it (tags.go).
+	tagged, tagsAsOf, err := p.checkTagFilter(ctx, e, filters, c)
+	if err != nil {
+		return nil, err
+	}
 	var unmatched bool
 	if filters, unmatched, err = p.resolveRelatedFilters(ctx, e.Table, filters, e, c); err != nil {
 		return nil, err
@@ -172,6 +178,13 @@ func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provide
 	}
 	if asOf == nil {
 		asOf = e.DataAsOf
+	}
+	if tagged {
+		// A result filtered by tag is as old as the assignments it joined.
+		st := &readStats{}
+		st.note(asOf)
+		st.note(tagsAsOf)
+		asOf = st.dataAsOf()
 	}
 	var nested nestedAdditions
 	if !spec.CountOnly {

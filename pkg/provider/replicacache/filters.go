@@ -541,6 +541,17 @@ func validateFilters(filters []provider.Filter, e entity, c *catalog) error {
 			}
 			continue
 		}
+		// A filter the replica answers without a column (tag_id) takes the
+		// operators the catalogue lists for it.
+		if vops, virtual := e.virtualFilter(f.Field); virtual {
+			switch {
+			case op != opExact || !slices.Contains(vops, "eq"):
+				return refuse(fmt.Sprintf("this replica takes %s with equality alone", label))
+			case len(splitValues(f.Value)) > 1 && !slices.Contains(vops, "in"):
+				return refuse(fmt.Sprintf("this replica takes one value of %s at a time", label))
+			}
+			continue
+		}
 		var (
 			col    column
 			joined *column // the column that holds the id, when the filter is on a name joined in from another table

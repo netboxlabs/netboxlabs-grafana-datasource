@@ -70,6 +70,17 @@ type entity struct {
 	// off as "no commit time".
 	DataAsOfRaw string
 	Columns     []column // in the table's ordinal order
+	// VirtualFilters are the filters the entity answers without a column of
+	// its own, by name, with their operators: tag_id with eq, on the object
+	// types the replica joins to extras_taggeditem.
+	VirtualFilters map[string][]string
+}
+
+// virtualFilter is the operators of a filter the entity answers without a
+// column of its own, or false when it has no such filter.
+func (e entity) virtualFilter(name string) ([]string, bool) {
+	ops, ok := e.VirtualFilters[name]
+	return ops, ok
 }
 
 type column struct {
@@ -226,6 +237,15 @@ type schemaEntity struct {
 	Ingested   bool           `json:"ingested"`
 	DataAsOf   *string        `json:"data_as_of"`
 	Columns    []schemaColumn `json:"columns"`
+	// VirtualFilters is read by toEntity, not decoded here: absent on every
+	// entity but those the replica tags, and one that cannot be read must not
+	// cost the whole catalogue (as filter_limits).
+	VirtualFilters json.RawMessage `json:"virtual_filters"`
+}
+
+type schemaVirtualFilter struct {
+	Name      string   `json:"name"`
+	Operators []string `json:"operators"`
 }
 
 type schemaColumn struct {
@@ -332,7 +352,28 @@ func (se schemaEntity) toEntity() entity {
 		}
 		e.Columns = append(e.Columns, col)
 	}
+	e.VirtualFilters = virtualFilters(se.VirtualFilters)
 	return e
+}
+
+// virtualFilters reads an entity's virtual_filters; a block of another shape is
+// none.
+func virtualFilters(raw json.RawMessage) map[string][]string {
+	var vfs []schemaVirtualFilter
+	if len(raw) == 0 || json.Unmarshal(raw, &vfs) != nil {
+		return nil
+	}
+	var out map[string][]string
+	for _, vf := range vfs {
+		if vf.Name == "" {
+			continue
+		}
+		if out == nil {
+			out = map[string][]string{}
+		}
+		out[vf.Name] = vf.Operators
+	}
+	return out
 }
 
 // SchemaRouteMissingError is a replica-cache build from before the schema

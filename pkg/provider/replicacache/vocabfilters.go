@@ -95,7 +95,7 @@ func translateFilters(table string, filters []provider.Filter, e entity, c *cata
 		if sendsNothing(f) {
 			continue
 		}
-		if reason := netboxOnly(f); reason != "" {
+		if reason := netboxOnly(f, e); reason != "" {
 			return nil, false, &UnsupportedFilterError{Field: f.Field, Operator: f.Operator, Reason: reason}
 		}
 		names[i] = netboxName(f)
@@ -144,20 +144,21 @@ func sendsNothing(f provider.Filter) bool {
 	return f.Field == "" || f.Operator != opEmpty && f.Operator != opNEmpty && len(splitValues(f.Value)) == 0
 }
 
-// netboxOnly is the refusal of a filter only NetBox can answer, with each of its
-// lookups, or "": q (NetBox's search), tag and tag_id (this data source reads
-// tags in NetBox mode only) and cf_* (NetBox matches a custom field inside its
-// JSON data). These are among the most common filters on a NetBox-mode
-// dashboard, and the vocabulary would call the first a method and the tags a
-// path, while a custom field is not in it at all and reached "no such column",
-// which read like a fault of the plugin; each is named for what it is.
-func netboxOnly(f provider.Filter) string {
+// netboxOnly is the refusal of a filter only NetBox can answer on the entity,
+// with each of its lookups, or "": q (NetBox's search), tag and tag_id but where
+// the replica filters on tags by id (tagsReason), and cf_* (NetBox matches a
+// custom field inside its JSON data). These are among the most common filters
+// on a NetBox-mode dashboard, and the vocabulary would call the first a method
+// and the tags a path, while a custom field is not in it at all and reached "no
+// such column", which read like a fault of the plugin; each is named for what
+// it is.
+func netboxOnly(f provider.Filter, e entity) string {
 	base, _, _ := strings.Cut(f.Field, "__")
 	switch {
 	case base == "q":
 		return "q is NetBox's search, which NetBox runs itself and this replica cannot; filter on the fields themselves, or " + netboxModeAdvice
-	case base == "tag" || base == "tag_id":
-		return base + " filters on tags, which this data source reads in NetBox mode only; " + netboxModeAdvice
+	case base == "tag" || base == tagIDFilter:
+		return tagsReason(base, e)
 	case strings.HasPrefix(f.Field, "cf_"):
 		return base + " filters on a custom field, which NetBox matches in its own custom-field data and this replica cannot; " + netboxModeAdvice
 	}
@@ -209,6 +210,10 @@ func (tr translation) filter(name string, rows []provider.Filter) ([]provider.Fi
 	var values []string
 	for _, r := range rows {
 		values = append(values, rowValues(r)...)
+	}
+	// The replica's tag filter, which netboxOnly let through.
+	if base, _, _ := strings.Cut(name, "__"); base == tagIDFilter {
+		return tr.tagID(name, first, values)
 	}
 	// NetBox's single-valued filters read the last value of the parameter
 	// (QueryDict.get), whatever came before it: face=front&face=rear is rear,
@@ -717,6 +722,11 @@ func vocabOperators(vocab map[string][]vocabEntry, name string, e entity, c *cat
 		}
 	case kindIsNull, kindLocalContext:
 		if stored && slices.Contains(col.Operators, "isnull") {
+			ops = append(ops, opExact)
+		}
+	case kindPath:
+		// One tag by id, where the replica joins tags and has received them.
+		if _, reason := tagTablesOf(c); name == tagIDFilter && e.filtersTags() && reason == "" {
 			ops = append(ops, opExact)
 		}
 	case kindContains:

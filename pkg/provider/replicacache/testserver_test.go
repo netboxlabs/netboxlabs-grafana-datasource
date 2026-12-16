@@ -336,6 +336,38 @@ func (f *fakeService) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		col := k[len("filter["):strings.Index(k, "]")]
 		op := k[strings.Index(k, "]")+3:]
+		// The tag filter, as a staging replica answered it (2026-12-16): on an
+		// entity listing it, an operator it does not list is 400 "invalid
+		// filter: filter[tag_id]__in", and while extras_taggeditem has received
+		// nothing every value is 404 "no data received for this entity". On any
+		// other entity tag_id is no column (dcim/sites: 400 "unknown column:
+		// tag_id"). It selects the rows an assignment of that tag names, by
+		// object id within the entity's content type.
+		if vops, virtual := se.virtualFilter(col); virtual {
+			if !slices.Contains(vops, op) {
+				writeErr(w, 400, "invalid filter: "+k)
+				return
+			}
+			f.mu.Lock()
+			items, fed := f.schema.Entities["/v1/extras/tagged-items"]
+			assigned := f.entities["extras/tagged-items"]
+			f.mu.Unlock()
+			if !fed || !items.Ingested {
+				writeErr(w, 404, "no data received for this entity")
+				return
+			}
+			keep := []map[string]interface{}{}
+			for _, row := range filtered {
+				for _, a := range assigned {
+					if matches(a["tag_id"], "eq", vs[0]) && a["content_type_id"] == fakeContentTypes[entity] && a["object_id"] == row[pk] {
+						keep = append(keep, row)
+						break
+					}
+				}
+			}
+			filtered = keep
+			continue
+		}
 		if !nameOK(col) {
 			writeErr(w, 400, "unknown column: "+col)
 			return
@@ -862,6 +894,28 @@ type fakeEntity struct {
 	Ingested   bool         `json:"ingested"`
 	DataAsOf   *string      `json:"data_as_of"`
 	Columns    []fakeColumn `json:"columns"`
+	// VirtualFilters are the filters the entity answers without a column of
+	// its own: tag_id, joined through extras_taggeditem. Nil omits the key, as
+	// on every entity but the four that list it.
+	VirtualFilters []fakeVirtualFilter `json:"virtual_filters,omitempty"`
+}
+
+type fakeVirtualFilter struct {
+	Name      string   `json:"name"`
+	Operators []string `json:"operators"`
+}
+
+// virtualFilter is the operators of a virtual filter the entity lists.
+func (e *fakeEntity) virtualFilter(name string) ([]string, bool) {
+	if e == nil {
+		return nil, false
+	}
+	for _, vf := range e.VirtualFilters {
+		if vf.Name == name {
+			return vf.Operators, true
+		}
+	}
+	return nil, false
 }
 
 type fakeColumn struct {
@@ -1325,5 +1379,44 @@ func (f *fakeService) unfeed(objectTypes ...string) {
 			}
 		}
 		f.schema.Entities[path] = e
+	}
+}
+
+// fakeContentTypes are the content type ids of the object types a tag is
+// assigned to in the fake, as the staging replica's catalogue lists them
+// (extras/tagged-items object_type_scope).
+var fakeContentTypes = map[string]interface{}{"dcim/devices": float64(12), "dcim/modules": float64(69)}
+
+// addTags gives dcim/devices the replica's tag filter, and serves the tables it
+// reads, fed: tags 7 (core) and 8 (edge); devices 1 and 3 carry core, device 2
+// edge, and module 1 edge, which device 1 does not, though its id is the same.
+func (f *fakeService) addTags() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	dev := f.schema.Entities["/v1/dcim/devices"]
+	dev.VirtualFilters = []fakeVirtualFilter{{Name: "tag_id", Operators: []string{"eq"}}}
+	f.schema.Entities["/v1/dcim/devices"] = dev
+	ops := []string{"eq", "gt", "lt", "in", "isnull"}
+	asOf := strp("2026-09-22T14:03:11Z")
+	f.schema.Entities["/v1/extras/tags"] = fakeEntity{Table: "extras_tag", PrimaryKey: "id", Ingested: true, DataAsOf: asOf, Columns: []fakeColumn{
+		{Name: "id", Type: "BIGINT", Operators: ops},
+		{Name: "name", Type: "VARCHAR", Operators: append(slices.Clone(ops), "ilike")},
+		{Name: "slug", Type: "VARCHAR", Operators: append(slices.Clone(ops), "ilike")},
+	}}
+	f.schema.Entities["/v1/extras/tagged-items"] = fakeEntity{Table: "extras_taggeditem", PrimaryKey: "id", Ingested: true, DataAsOf: asOf, Columns: []fakeColumn{
+		{Name: "id", Type: "BIGINT", Operators: ops},
+		{Name: "tag_id", Type: "BIGINT", Operators: ops},
+		{Name: "content_type_id", Type: "INTEGER", Operators: ops},
+		{Name: "object_id", Type: "BIGINT", Operators: ops},
+	}}
+	f.entities["extras/tags"] = []map[string]interface{}{
+		{"id": float64(7), "name": "Core", "slug": "core"},
+		{"id": float64(8), "name": "Edge", "slug": "edge"},
+	}
+	assign := func(id, tag int, objectType string, object int) map[string]interface{} {
+		return map[string]interface{}{"id": float64(id), "tag_id": float64(tag), "content_type_id": fakeContentTypes[objectType], "object_id": float64(object)}
+	}
+	f.entities["extras/tagged-items"] = []map[string]interface{}{
+		assign(1, 7, "dcim/devices", 1), assign(2, 8, "dcim/devices", 2), assign(3, 7, "dcim/devices", 3), assign(4, 8, "dcim/modules", 1),
 	}
 }

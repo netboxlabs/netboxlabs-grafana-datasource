@@ -9,7 +9,7 @@
 - **The topology node graph says when it is partial**: the device limit and
   any links it could not read, as the Topology edges table already did.
 - **Replica-cache mode** reads a replica-cache (v1.35+) instead of NetBox's
-  REST API, for large instances. No annotations, tags, contacts or branches.
+  REST API, for large instances. No annotations, contacts or branches.
 - **Replica-cache filters are NetBox's**: names, lookups and meaning. A filter
   NetBox lacks (a device's `rack`) is refused naming `rack_id`, not ignored.
 - **Replica-cache rows read and sort as NetBox's do**: choice labels (stored
@@ -26,6 +26,8 @@
   `tags`…), and an alert table on one fails saying so.
 - **Replica-cache answers `<ref>__<col>` columns, long id filters and
   `has_primary_ip`** as NetBox mode does, so one panel works in either mode.
+- **Replica-cache filters on one tag by id** (`tag_id`) on devices, modules,
+  module bays and module types, where the replica serves it.
 - **Topology, Topology edges and IP enrichment work in replica-cache mode.**
   Where cache mode differs from NetBox: `docs/REPLICA-CACHE.md`.
 - **Topology edges name the interface at each end.** Four new columns

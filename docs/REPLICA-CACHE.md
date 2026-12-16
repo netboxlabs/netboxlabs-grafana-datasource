@@ -20,16 +20,16 @@ needs, what it returns, and what it does not do.
 
 ## What it answers
 
-| Query or feature                                                        | In replica-cache mode                                                                                                                                                               |
-| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Objects**: tables, **Count**, **Alert table**, dashboard variables    | Answered, with NetBox's own filters ([below](#what-a-query-returns)).                                                                                                               |
-| **Topology** and **Topology edges**                                     | Answered from the replica's cable tables: the same graph NetBox mode builds ([Topology](#topology)).                                                                                |
-| **IP enrichment**, from an IP list or a NetBox scope                    | Answered: the same rows and columns ([IP enrichment](#ip-enrichment)). A scope cannot use `parent`, `mask_length` or `family`.                                                      |
-| **Annotations**                                                         | Not available: the replica has no change log.                                                                                                                                       |
-| **Tags**: the `tags` column, the `tag` filter                           | Not available: the data source reads tags in NetBox mode only.                                                                                                                      |
-| **Contacts**: `tenancy/contact-assignments` and the other contact types | Not available: the replica does not serve them, so a query for one fails with "Replica cache has no object type …".                                                                 |
-| **Branches**                                                            | Not available: the replica mirrors the main dataset only. The **Branch** field is disabled, unless a saved query still carries a branch, which stays editable so it can be cleared. |
-| **Utilization** and NetBox's other computed columns                     | Not available: NetBox computes them, and the replica stores rows ([Columns](#what-a-query-returns)).                                                                                |
+| Query or feature                                                        | In replica-cache mode                                                                                                                                                                                    |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Objects**: tables, **Count**, **Alert table**, dashboard variables    | Answered, with NetBox's own filters ([below](#what-a-query-returns)).                                                                                                                                    |
+| **Topology** and **Topology edges**                                     | Answered from the replica's cable tables: the same graph NetBox mode builds ([Topology](#topology)).                                                                                                     |
+| **IP enrichment**, from an IP list or a NetBox scope                    | Answered: the same rows and columns ([IP enrichment](#ip-enrichment)). A scope cannot use `parent`, `mask_length` or `family`.                                                                           |
+| **Annotations**                                                         | Not available: the replica has no change log.                                                                                                                                                            |
+| **Tags**: the `tags` column, the tag filters                            | One tag by id (`tag_id`) on devices, modules, module bays and module types, where the replica serves it ([below](#what-a-query-returns)). The `tags` column and the other tag filters: NetBox mode only. |
+| **Contacts**: `tenancy/contact-assignments` and the other contact types | Not available: the replica does not serve them, so a query for one fails with "Replica cache has no object type …".                                                                                      |
+| **Branches**                                                            | Not available: the replica mirrors the main dataset only. The **Branch** field is disabled, unless a saved query still carries a branch, which stays editable so it can be cleared.                      |
+| **Utilization** and NetBox's other computed columns                     | Not available: NetBox computes them, and the replica stores rows ([Columns](#what-a-query-returns)).                                                                                                     |
 
 What is not available says so, with an error or a warning, rather than
 returning an empty result. A few things answer differently
@@ -251,6 +251,12 @@ NetBox's meaning is kept:
 NetBox's own: _true_ is a primary IPv4 or IPv6 address set, _false_ neither.
 _true_ is read in two requests, since the replica can't OR two columns.
 
+**`tag_id`**, one tag by id, is answered on the object types whose replica
+schema lists it (devices, modules, module bays and module types), once the
+replica has received the tags and their assignments; until then it is refused,
+saying so. A tag NetBox doesn't have is refused as NetBox refuses it. A result
+filtered by tag is as old as the tag assignments the replica joined.
+
 **Refused by name** — use a datasource in NetBox mode for these:
 
 - filters NetBox applies through more than one relation, or through a reverse
@@ -260,8 +266,8 @@ _true_ is read in two requests, since the replica can't OR two columns.
   `virtual_machine`, a prefix's `within`, an IP range's `contains`;
 - NetBox's search, `q`, which NetBox runs itself: filter on the fields
   themselves instead;
-- the tag filters (`tag`, `tag_id`): the data source reads tags in NetBox mode
-  only;
+- the tag filters but one `tag_id`: `tag` (by slug), several tags (NetBox
+  returns the objects carrying all of them), `tag_id__n` and `tag_id__any`;
 - custom-field filters (`cf_<name>`): NetBox matches them in its own
   custom-field data, which the replica cannot filter on;
 - content-type filters: the replica has no content-type names;
@@ -620,7 +626,7 @@ mode on the same data:
 These fail, warn or are not offered, with a message saying why. Point them at a
 data source in NetBox mode; both can coexist on one Grafana.
 
-- **Annotations** (no change log), **tags** (read in NetBox mode only),
+- **Annotations** (no change log), **tags** (the column, and every tag filter but one `tag_id`),
   **contacts** (not served: a query for one fails with the replica's "no object
   type" error) and **branches** (the main dataset only).
 - **Utilization** and NetBox's other computed columns.

@@ -138,7 +138,7 @@ func asksTextEmptiness(f provider.Filter, e entity) bool {
 	}
 	col, stored := e.column(f.Field)
 	if _, covered := vocabFor(e.Table); covered {
-		return netboxOnly(f) == "" && (!stored || isTextType(col.Type))
+		return netboxOnly(f, e) == "" && (!stored || isTextType(col.Type))
 	}
 	return stored && isTextType(col.Type)
 }

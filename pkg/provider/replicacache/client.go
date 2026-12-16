@@ -170,6 +170,11 @@ func (e *APIError) Classification() *provider.UpstreamError {
 		if strings.Contains(e.Message, "no data received") {
 			c.Kind = provider.ErrorKindNotReplicated
 			c.Detail = notReplicatedDetail(e.entity())
+			if e.filtersTags() {
+				// Either table may be the one with nothing: the replica joins
+				// the assignments, and its 404 does not say which.
+				c.Detail = fmt.Sprintf("%s, or the tag assignments its tag_id filter reads, has received no data on this replica (not replicated, or empty in NetBox — the cache cannot tell).", e.entity())
+			}
 			break
 		}
 		c.Kind = provider.ErrorKindNotFound

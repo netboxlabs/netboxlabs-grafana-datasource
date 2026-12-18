@@ -189,6 +189,33 @@ func TestUtilizationWalks_NextOnAnotherOriginIsAskedOfTheConfiguredNetBox(t *tes
 	}
 }
 
+// The prefix fallback for an IP with no address record walks every page of
+// containing prefixes, and the longest can be on the last one.
+func TestPrefixFallback_NextOnAnotherOriginIsAskedOfTheConfiguredNetBox(t *testing.T) {
+	other := newElsewhere(t)
+	var auth atomic.Value
+	mux := http.NewServeMux()
+	twoPages(t, mux, "/api/ipam/prefixes/", `{"id":1,"prefix":"10.0.0.0/16"}`, `{"id":2,"prefix":"10.0.0.0/24"}`,
+		func(path, query string) string { return other.URL + path + "?" + query }, &auth)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	p := New(srv.URL, "secret-token", &http.Client{Timeout: 5 * time.Second})
+	row := map[string]interface{}{}
+	if err := p.applyPrefixColumns(context.Background(), row, "10.0.0.5"); err != nil {
+		t.Fatalf("applyPrefixColumns: %v", err)
+	}
+	if got := row["prefix_cidr"]; got != "10.0.0.0/24" {
+		t.Errorf("prefix_cidr = %v, want 10.0.0.0/24 (the longest, on page 2)", got)
+	}
+	if got, _ := auth.Load().(string); got != "Token secret-token" {
+		t.Errorf("page 2 Authorization = %q, want the token on the configured NetBox", got)
+	}
+	if n := other.hits.Load(); n != 0 {
+		t.Errorf("%d request(s) went to the origin NetBox's next named", n)
+	}
+}
+
 // Discovery reads NetBox's tree of API indexes, whose values are absolute URLs
 // built the same way as `next`. The keys name the path; the values are not
 // followed.

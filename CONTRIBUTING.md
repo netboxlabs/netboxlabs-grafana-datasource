@@ -120,6 +120,10 @@ bring-your-own modes, and needs no env vars or setup):
 
 - Add or update tests for behavior you change. E2E tests (`npm run e2e`) run in CI.
 - Update the README/docs when you change user-facing behavior.
+- Add a line under **Unreleased** in `CHANGELOG.md` when the built plugin (`dist/`)
+  changes: a bold one-line headline and at most one more sentence on why it matters.
+  Leave out changes that don't reach `dist/`, such as dependency bumps confined to build
+  and test tooling; say so in the PR description instead.
 - Keep links in `README.md` absolute. The plugin catalog renders the packaged README on
   grafana.com, where relative paths do not resolve, and the validator treats a relative
   link as an error.

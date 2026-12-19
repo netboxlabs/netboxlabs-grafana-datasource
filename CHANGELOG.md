@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 (2026-12-19)
 
 - **Topology edges name the interface at each end.** Four new columns
   (`device_interface`, `device_interface_id`, `peer_interface`, `peer_interface_id`)
@@ -8,6 +8,7 @@
   near the limit may need a narrower Device filter.
 - **Go 1.27.5 and golang.org/x/net 0.64.0.** They fix six Go advisories from
   2026-12-08, all reachable from the backend's code.
+- **Grafana plugin SDK for Go 0.303.3**, its latest release.
 
 ## 1.1.1 (2026-12-09)
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0 (2026-12-19)
+## 1.2.0 (2026-12-21)
 
 - **Topology edges name the interface at each end.** Four new columns
   (`device_interface`, `device_interface_id`, `peer_interface`, `peer_interface_id`)

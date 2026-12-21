@@ -178,3 +178,37 @@ func textDecimal(e entity, name string) bool {
 	entry := pickVocab(vocab[name], e)
 	return entry.Kind == kindRefuse && entry.Reason == "decimal"
 }
+
+// decimalLookups are the lookups NetBox's decimal filters have, by the suffix
+// of the filter's name (weight, weight__n, weight__gt, …), as the value entry
+// each is on a column the replica compares as a number.
+var decimalLookups = map[string]vocabEntry{
+	"":    {Lookup: "exact"},
+	"n":   {Lookup: "exact", Exclude: true},
+	"gt":  {Lookup: "gt"},
+	"gte": {Lookup: "gte"},
+	"lt":  {Lookup: "lt"},
+	"lte": {Lookup: "lte"},
+}
+
+// vocabEntryOf is the meaning of a NetBox filter name on the replica at hand
+// (pickVocab), with a decimal filter lifted where the replica compares its
+// column as a number: a column read as DECIMAL(p,s), as replica-cache marks the
+// NetBox decimals it compares exactly (schemaColumn.columnType). There it is a
+// value filter, as a whole number's is, on the column it is named after, which
+// every decimal filter NetBox has is (TestVocabDecimalFiltersNameTheirOwnColumn).
+// Anywhere else (text, an older build, a decimal outside the replica's list) it
+// stays refused.
+func vocabEntryOf(vocab map[string][]vocabEntry, name string, e entity) vocabEntry {
+	entry := pickVocab(vocab[name], e)
+	if entry.Kind != kindRefuse || entry.Reason != "decimal" {
+		return entry
+	}
+	column, suffix, _ := strings.Cut(name, "__")
+	lifted, known := decimalLookups[suffix]
+	if col, stored := e.column(column); !known || !stored || !isDecimalType(col.Type) {
+		return entry
+	}
+	lifted.Kind, lifted.Column = kindValue, column
+	return lifted
+}

@@ -176,7 +176,9 @@ func TestQuery_InclusiveComparisonOnAnUnfedEntitySaysWhy(t *testing.T) {
 
 // At the edge of what a type holds, the strict equivalent would be a literal
 // the type cannot hold. The filter is still exact: "<= the largest value" is
-// every row with a value, and ">= past the largest" is no row at all.
+// every row with a value, and ">= past the largest" is no row at all. So for >
+// and < past either end, whose literal the replica would refuse (a marked
+// decimal's operand past its precision is a 400 on replica-cache's DATA-457).
 func TestQuery_InclusiveComparisonsAtTheTypesLimits(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -191,6 +193,16 @@ func TestQuery_InclusiveComparisonsAtTheTypesLimits(t *testing.T) {
 		{"<= past the largest DECIMAL(8,2)", []provider.Filter{{Field: "weight", Operator: "lte", Value: "1000000"}},
 			[]string{"R1", "R2", "R3", "R4"}, map[string]string{"filter[weight]__isnull": "false"}},
 		{">= past the largest SMALLINT is no value", []provider.Filter{{Field: "u_height", Operator: "gte", Value: "40000"}},
+			nil, nil},
+		{"> past the largest SMALLINT is no value", []provider.Filter{{Field: "u_height", Operator: "gt", Value: "40000"}},
+			nil, nil},
+		{"< past the largest SMALLINT is every value", []provider.Filter{{Field: "u_height", Operator: "lt", Value: "40000"}},
+			[]string{"R1", "R2", "R3", "R4"}, map[string]string{"filter[u_height]__isnull": "false"}},
+		{"> past the smallest SMALLINT is every value", []provider.Filter{{Field: "u_height", Operator: "gt", Value: "-40000"}},
+			[]string{"R1", "R2", "R3", "R4"}, map[string]string{"filter[u_height]__isnull": "false"}},
+		{"< past the smallest SMALLINT is no value", []provider.Filter{{Field: "u_height", Operator: "lt", Value: "-40000"}},
+			nil, nil},
+		{"> past the largest DECIMAL(8,2) is no value", []provider.Filter{{Field: "weight", Operator: "gt", Value: "1000000"}},
 			nil, nil},
 	}
 	for _, c := range cases {

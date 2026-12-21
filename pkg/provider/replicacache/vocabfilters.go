@@ -202,11 +202,10 @@ type translation struct {
 // filter translates the rows of one NetBox name.
 func (tr translation) filter(name string, rows []provider.Filter) ([]provider.Filter, bool, error) {
 	first := rows[0]
-	alts, ok := tr.vocab[name]
-	if !ok {
+	if _, ok := tr.vocab[name]; !ok {
 		return refused(first, tr.lacks(name, first.Field))
 	}
-	entry := pickVocab(alts, tr.e)
+	entry := vocabEntryOf(tr.vocab, name, tr.e)
 	var values []string
 	for _, r := range rows {
 		values = append(values, rowValues(r)...)
@@ -302,11 +301,10 @@ func (tr translation) hasLookups(base string) bool {
 // takesFilter reports whether the translation takes a NetBox filter on this
 // model rather than refusing it for what it is (a path, a method, a refusal).
 func (tr translation) takesFilter(name string) bool {
-	alts, ok := tr.vocab[name]
-	if !ok {
+	if _, ok := tr.vocab[name]; !ok {
 		return false
 	}
-	switch pickVocab(alts, tr.e).Kind {
+	switch vocabEntryOf(tr.vocab, name, tr.e).Kind {
 	case kindRefuse, kindPath, kindMethod:
 		return false
 	}
@@ -709,7 +707,7 @@ func vocabFilterFields(vocab map[string][]vocabEntry, e entity, c *catalog) []pr
 }
 
 func vocabOperators(vocab map[string][]vocabEntry, name string, e entity, c *catalog) []string {
-	base := pickVocab(vocab[name], e)
+	base := vocabEntryOf(vocab, name, e)
 	col, stored := e.column(base.Column)
 	var ops []string
 	switch base.Kind {
@@ -749,8 +747,8 @@ func vocabOperators(vocab map[string][]vocabEntry, name string, e entity, c *cat
 					ops = append(ops, op)
 				}
 			default:
-				if v, ok := vocab[name+"__"+op]; ok {
-					switch variant := pickVocab(v, e); variant.Kind {
+				if _, ok := vocab[name+"__"+op]; ok {
+					switch variant := vocabEntryOf(vocab, name+"__"+op, e); variant.Kind {
 					case kindRefuse, kindPath, kindMethod:
 					default:
 						if variant.Column == base.Column {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/url"
 	"slices"
@@ -85,7 +86,7 @@ func (e entity) virtualFilter(name string) ([]string, bool) {
 
 type column struct {
 	Name      string
-	Type      string // DuckDB vocabulary, verbatim: VARCHAR, BIGINT, BOOLEAN, …
+	Type      string // DuckDB vocabulary, verbatim (VARCHAR, BIGINT, BOOLEAN, …), but DECIMAL(p,s) for a marked decimal (schemaColumn.columnType)
 	Nullable  bool
 	Operators []string // eq gt lt in isnull; ilike on VARCHAR; istartswith iendswith iexact on VARCHAR from v1.37; host on IP address columns from v1.38
 	Ref       *reference
@@ -254,6 +255,29 @@ type schemaColumn struct {
 	Nullable   bool             `json:"nullable"`
 	Operators  []string         `json:"operators"`
 	References *schemaReference `json:"references"`
+	// LogicalType DECIMAL, with Precision and Scale, marks a text column whose
+	// values are NetBox decimals the replica compares and sorts as numbers
+	// (replica-cache's DATA-457); absent everywhere else.
+	LogicalType string `json:"logical_type"`
+	Precision   int    `json:"precision"`
+	Scale       int    `json:"scale"`
+}
+
+// columnType is the type the datasource reads a column as: the catalogue's,
+// but DECIMAL(p,s) for a text column the schema marks DECIMAL, which the
+// replica filters and sorts as that number while it stores and returns the
+// text. Read as DECIMAL, the column takes every step a DECIMAL column takes:
+// comparisons and equality on its scale (comparisons.go), NetBox's decimal
+// filters (vocabEntryOf), exact matches on the rows read (negations.go) and
+// numbers in the result (showDecimals). A marker that cannot be a DECIMAL (no
+// precision, a scale past it, past DuckDB's 38 digits), or one on a column that
+// is not text, is ignored, and the column is read as the catalogue types it.
+func (sc schemaColumn) columnType() string {
+	if sc.LogicalType != "DECIMAL" || !isTextType(sc.Type) ||
+		sc.Precision < 1 || sc.Precision > 38 || sc.Scale < 0 || sc.Scale > sc.Precision {
+		return sc.Type
+	}
+	return fmt.Sprintf("DECIMAL(%d,%d)", sc.Precision, sc.Scale)
 }
 
 type schemaReference struct {
@@ -346,7 +370,7 @@ func (se schemaEntity) toEntity() entity {
 		}
 	}
 	for _, sc := range se.Columns {
-		col := column{Name: sc.Name, Type: sc.Type, Nullable: sc.Nullable, Operators: sc.Operators}
+		col := column{Name: sc.Name, Type: sc.columnType(), Nullable: sc.Nullable, Operators: sc.Operators}
 		if r := sc.References; r != nil && r.ExpandKey != "" && len(r.Columns) > 0 {
 			col.Ref = &reference{Path: r.Path, ExpandKey: r.ExpandKey, Columns: r.Columns, Available: r.Available}
 		}

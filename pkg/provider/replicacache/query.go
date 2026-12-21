@@ -141,6 +141,7 @@ func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provide
 	}
 	showSingleHostMasks(rows, cols, addressField(e, c))
 	showMACs(rows, cols, macField(e, c))
+	showDecimals(rows, e)
 	if !spec.CountOnly && plan.sort != "" {
 		// A sort on a name NetBox declares natural_sort is NetBox's order, not
 		// the replica's bytes (naturalsort.go); a result a limit cut short keeps

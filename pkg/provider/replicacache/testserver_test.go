@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -426,6 +427,16 @@ func (f *fakeService) handle(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+			// A marked decimal takes plain decimals within its precision and
+			// scale, and one that is not refuses the whole filter.
+			if c.LogicalType == "DECIMAL" && op != "isnull" {
+				for _, v := range strings.Split(vs[0], ",") {
+					if !fakeDecimalOperand(c).MatchString(v) {
+						writeErr(w, 400, fmt.Sprintf("invalid filter value for %s: expected plain DECIMAL(%d,%d)", col, c.Precision, c.Scale))
+						return
+					}
+				}
+			}
 		}
 		// host (v1.38) takes IP addresses with no mask or zone, and one bad
 		// element refuses the whole list, as the service does.
@@ -457,6 +468,9 @@ func (f *fakeService) handle(w http.ResponseWriter, r *http.Request) {
 		if op == "in" {
 			match = inMatcher(vs[0])
 		}
+		if isStored && c.LogicalType == "DECIMAL" && op != "isnull" {
+			match = decimalMatcher(op, vs[0])
+		}
 		for _, row := range filtered {
 			if match(row[col]) {
 				keep = append(keep, row)
@@ -487,6 +501,13 @@ func (f *fakeService) handle(w http.ResponseWriter, r *http.Request) {
 			if fa, ok := a.(float64); ok {
 				if fb, ok := b.(float64); ok {
 					less, equal = fa < fb, fa == fb
+				}
+			}
+			if sc, ok := stored[key]; ok && sc.LogicalType == "DECIMAL" {
+				if ra, ok := fakeDecimal(a); ok {
+					if rb, ok := fakeDecimal(b); ok {
+						less, equal = ra.Cmp(rb) < 0, ra.Cmp(rb) == 0
+					}
 				}
 			}
 			if desc {
@@ -924,6 +945,72 @@ type fakeColumn struct {
 	Nullable   bool           `json:"nullable"`
 	Operators  []string       `json:"operators"`
 	References *fakeReference `json:"references,omitempty"`
+	// The DATA-457 marker: a VARCHAR column whose values are NetBox decimals,
+	// compared and sorted as exact numbers (see markDecimal).
+	LogicalType string `json:"logical_type,omitempty"`
+	Precision   int    `json:"precision,omitempty"`
+	Scale       int    `json:"scale,omitempty"`
+}
+
+// markDecimal marks a stored VARCHAR column of objectType as DATA-457's
+// branch does: logical_type DECIMAL with its precision and scale, and the
+// operators of a number (no text matches).
+func (f *fakeService) markDecimal(objectType, col string, precision, scale int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e := f.schema.Entities["/v1/"+objectType]
+	for i := range e.Columns {
+		if e.Columns[i].Name == col {
+			e.Columns[i].LogicalType, e.Columns[i].Precision, e.Columns[i].Scale = "DECIMAL", precision, scale
+			e.Columns[i].Operators = []string{"eq", "gt", "lt", "in", "isnull"}
+		}
+	}
+	f.schema.Entities["/v1/"+objectType] = e
+}
+
+// fakeDecimalOperand is the branch's operand syntax for a marked column: a
+// plain decimal with at most precision-scale whole digits (leading zeros
+// aside) and at most scale fractional ones. ".5", "5." and "1e1" are not one.
+func fakeDecimalOperand(c fakeColumn) *regexp.Regexp {
+	return regexp.MustCompile(fmt.Sprintf(`^[+-]?0*[0-9]{1,%d}([.][0-9]{1,%d})?$`, c.Precision-c.Scale, c.Scale))
+}
+
+// fakeDecimal reads a marked column's stored text as the number it holds.
+func fakeDecimal(v interface{}) (*big.Rat, bool) {
+	s, ok := v.(string)
+	if !ok {
+		return nil, false
+	}
+	return new(big.Rat).SetString(s)
+}
+
+// decimalMatcher compares a marked column's stored text as a number, as the
+// branch does; NULL compares as nothing.
+func decimalMatcher(op, want string) func(interface{}) bool {
+	var wants []*big.Rat
+	for _, w := range strings.Split(want, ",") {
+		r, _ := new(big.Rat).SetString(w)
+		wants = append(wants, r)
+	}
+	return func(v interface{}) bool {
+		x, ok := fakeDecimal(v)
+		if !ok {
+			return false
+		}
+		for _, y := range wants {
+			switch order := x.Cmp(y); op {
+			case "eq", "in":
+				if order == 0 {
+					return true
+				}
+			case "gt":
+				return order > 0
+			case "lt":
+				return order < 0
+			}
+		}
+		return false
+	}
 }
 
 type fakeReference struct {

@@ -272,9 +272,10 @@ func hasTargetColumn(targets map[int]map[string]interface{}, col string) bool {
 
 // readNestedTargets reads objectType's rows with ids, the columns cols, shaped
 // as Query shapes its rows: addresses with their masks, MACs in capitals,
-// related objects by NetBox's display, choices by label and with their
-// _value, custom-field id aliases. Keyed by id. Its age goes into st; the
-// display warnings come back for the caller to word for its columns.
+// decimals as numbers, related objects by NetBox's display, choices by label
+// and with their _value, custom-field id aliases. Keyed by id. Its age goes
+// into st; the display warnings come back for the caller to word for its
+// columns.
 func (p *Provider) readNestedTargets(ctx context.Context, c *catalog, te entity, objectType string, cols []string, ids []int, st *readStats) (map[int]map[string]interface{}, []string, error) {
 	// An expanded column's reference rides along, so a name the replica can't
 	// join in yet is told from one that isn't set.
@@ -301,6 +302,7 @@ func (p *Provider) readNestedTargets(ctx context.Context, c *catalog, te entity,
 	}
 	showSingleHostMasks(rows, tcols, addressField(te, c))
 	showMACs(rows, tcols, macField(te, c))
+	showDecimals(rows, te)
 	warnings, err := p.showRelatedDisplays(ctx, c, te, plan.expanded, rows, func(key string) bool { return slices.Contains(cols, key) })
 	if err != nil {
 		return nil, nil, err

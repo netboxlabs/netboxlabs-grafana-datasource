@@ -37,6 +37,13 @@ var plainDecimal = regexp.MustCompile(`^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$`)
 
 var decimalType = regexp.MustCompile(`^DECIMAL\((\d+),\s*(\d+)\)$`)
 
+// isDecimalType reports whether the datasource reads a column as DECIMAL(p,s):
+// typed so by the catalogue, or a text column the schema marks DECIMAL
+// (schemaColumn.columnType).
+func isDecimalType(t string) bool {
+	return decimalType.MatchString(strings.ToUpper(strings.TrimSpace(t)))
+}
+
 // wholeNumberBits is the width of each whole-number type the catalogue names.
 // Each is two's complement, -2^(n-1) to 2^(n-1) - 1, HUGEINT included: the
 // replica's DuckDB (v1.5.5) holds -2^127.
@@ -88,18 +95,21 @@ func ceilTo(x *big.Rat, scale int) *big.Rat {
 
 // rewriteComparisons turns >= and <= into the strict comparisons the replica
 // has, and puts > and < on the column's scale, for every whole-number and
-// DECIMAL column. Anything else passes through for validateFilters and
-// buildFilterValues to judge as before. The entity must be ingested: the
-// rewrite needs the column's type.
+// DECIMAL column; on a DECIMAL column it puts the values of = and its negation
+// on the scale too (decimalOperands). Anything else passes through for
+// validateFilters and buildFilterValues to judge as before. The entity must be
+// ingested: the rewrite needs the column's type.
 //
-// At the edge of the type the strict equivalent would be a literal the type
-// cannot hold, but the filter is still exact: <= the largest value is every
-// row with a value (is-not-empty, or nothing on a NOT NULL column), and >=
-// past the largest is no row — none.
+// Past the edge of the type the comparison would send a literal the type
+// cannot hold, which the replica refuses, but the filter is still exact: > or
+// >= past the largest value is no row (none), and < or <= past it every row
+// with a value (is-not-empty, or nothing on a NOT NULL column); the reverse
+// past the smallest.
 func rewriteComparisons(filters []provider.Filter, e entity, c *catalog) (out []provider.Filter, none bool, err error) {
 	out = make([]provider.Filter, 0, len(filters))
 	seen := map[string]bool{}
 	notEmpty := map[string]bool{}
+	emptied := map[string]bool{} // an equality none of whose values a column holds
 	for _, f := range filters {
 		op := f.Operator
 		strict, inclusive := map[string]string{opGTE: opGT, opLTE: opLT}[op]
@@ -108,6 +118,23 @@ func rewriteComparisons(filters []provider.Filter, e entity, c *catalog) (out []
 		}
 		values := splitValues(f.Value)
 		col, known := filterColumn(e, c, f.Field)
+		if (op == opExact || op == "n") && known && len(values) > 0 && isDecimalType(col.Type) {
+			kept, plain := decimalOperands(values, col.Type)
+			switch {
+			case !plain:
+				out = append(out, f) // validateFilters refuses it, as written
+			case len(kept) > 0:
+				f.Value = strings.Join(kept, ",")
+				out = append(out, f)
+			case op == opExact:
+				// Equal to none of them, but NetBox ORs the rows of one field
+				// (weight=10.001&weight=10), so it is no row only when no other
+				// equality on the field is left (below).
+				emptied[f.Field] = true
+			}
+			// A negation of values no row holds excludes nothing, and is dropped.
+			continue
+		}
 		scale, lo, hi, stepped := stepOf(col.Type)
 		if strict == "" || len(values) == 0 || !known || !stepped || !slices.Contains(col.Operators, strict) {
 			out = append(out, f)
@@ -128,7 +155,9 @@ func rewriteComparisons(filters []provider.Filter, e entity, c *catalog) (out []
 
 		x, isNumber := parseNumber(values[0])
 		if !isNumber {
-			if inclusive {
+			// A DECIMAL column is held to a plain decimal for > and < too: a
+			// marked one's replica refuses any other operand with a bare 400.
+			if inclusive || isDecimalType(col.Type) {
 				return nil, false, refuse(fmt.Sprintf("a %s column takes a number to compare with, and %q is not one", strings.ToLower(col.Type), values[0]))
 			}
 			out = append(out, f) // as before: sent as given
@@ -145,10 +174,10 @@ func rewriteComparisons(filters []provider.Filter, e entity, c *catalog) (out []
 		case opLT:
 			bound = ceilTo(x, scale)
 		}
-		if inclusive && (bound.Cmp(lo) < 0 || bound.Cmp(hi) > 0) {
-			// Past the low end, >= holds for every value and <= for none; past
-			// the high end, the reverse.
-			if (bound.Cmp(lo) < 0) == (op == opLTE) {
+		if bound.Cmp(lo) < 0 || bound.Cmp(hi) > 0 {
+			// Past the high end, > and >= hold for no value and < and <= for
+			// every one; past the low end, the reverse.
+			if (bound.Cmp(hi) > 0) == (strict == opGT) {
 				// No row; the rest is still validated by the caller.
 				none = true
 				continue
@@ -172,7 +201,38 @@ func rewriteComparisons(filters []provider.Filter, e entity, c *catalog) (out []
 			none = true
 		}
 	}
+	for field := range emptied {
+		if !slices.ContainsFunc(out, func(f provider.Filter) bool { return f.Field == field && equalityOperator(f.Operator) }) {
+			none = true // the rest is still validated by the caller
+		}
+	}
 	return out, none, nil
+}
+
+// decimalOperands puts the values of an equality on a DECIMAL column on the
+// column's scale, as the replica takes them (10.5 is 10.50 on a DECIMAL(8,2),
+// .5 is 0.50), once each. A value the column cannot hold, finer than its scale
+// (9.001) or past its precision, equals no stored value, as NetBox compares it,
+// and is dropped. plain is false when a value is not a plain decimal, which
+// validateFilters refuses as written.
+func decimalOperands(values []string, colType string) (kept []string, plain bool) {
+	scale, lo, hi, stepped := stepOf(colType)
+	if !stepped {
+		return values, true
+	}
+	for _, v := range values {
+		x, ok := parseNumber(v)
+		if !ok {
+			return nil, false
+		}
+		if x.Cmp(floorTo(x, scale)) != 0 || x.Cmp(lo) < 0 || x.Cmp(hi) > 0 {
+			continue
+		}
+		if s := x.FloatString(scale); !slices.Contains(kept, s) {
+			kept = append(kept, s)
+		}
+	}
+	return kept, true
 }
 
 // parseNumber reads a plain decimal exactly.

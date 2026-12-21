@@ -28,6 +28,9 @@
   `has_primary_ip`** as NetBox mode does, so one panel works in either mode.
 - **Replica-cache filters on one tag by id** (`tag_id`) on devices, modules,
   module bays and module types, where the replica serves it.
+- **Replica-cache filters and sorts decimals as numbers** where the replica
+  marks them (rack weight, device position, site latitude…), and reads them
+  as numbers, as NetBox mode does.
 - **Topology, Topology edges and IP enrichment work in replica-cache mode.**
   Where cache mode differs from NetBox: `docs/REPLICA-CACHE.md`.
 

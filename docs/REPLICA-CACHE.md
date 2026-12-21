@@ -271,12 +271,13 @@ filtered by tag is as old as the tag assignments the replica joined.
 - custom-field filters (`cf_<name>`): NetBox matches them in its own
   custom-field data, which the replica cannot filter on;
 - content-type filters: the replica has no content-type names;
-- decimal and date/time filters — a rack's `weight`, a device's `position` and
-  `latitude`, a device type's `u_height`, `created` — which the replica does not
-  store as NetBox's types (a decimal arrives as text: a device type's
-  `u_height = 1` finds two in NetBox and none in its replica, which holds
-  `1.0`). Their _is empty_ / _has any value_ still works where NetBox's is
-  `IS NULL`;
+- date/time filters (`created`), and decimal filters on a column the replica
+  stores as text without marking it a decimal (a device type's `u_height`, a
+  VM's `vcpus`, a device's `latitude`): the replica does not compare them as
+  NetBox does (a device type's `u_height = 1` finds two in NetBox and none in
+  its replica, which holds `1.0`). Their _is empty_ / _has any value_ still
+  works where NetBox's is `IS NULL`. A decimal the replica marks is filtered as
+  a number (see [Decimals](#what-a-query-returns));
 - NetBox lookups with no equivalent here: `mask_length`, `family`, and _regex_,
   the replica having no regular-expression match.
 
@@ -342,8 +343,20 @@ target's name, not the longer text the column may show (a `vrf` shown as
 The replica compares with greater and less than only, so **_or equal_** is
 sent as the strict comparison that is exactly equivalent on a whole-number
 column: `vc_position >= 2` as `> 1`, `vc_position >= 2.5` as `> 2`, and the same
-at the scale of a plugin's `DECIMAL` column. At the edge of the type, `<=` its
-largest value is _has any value_.
+at the scale of a `DECIMAL` column. Past the edge of the type, a comparison is
+answered without sending a value the type cannot hold: `<=` or `<` past its
+largest value is _has any value_, `>=` or `>` past it no row.
+
+**Decimals.** NetBox's decimals (a rack's `weight`, a site's `latitude`) are
+stored as text. A replica-cache build that compares them as numbers marks each
+such column in its schema (`logical_type: DECIMAL`, with its precision and
+scale): a rack's and a device type's `weight`, a device's `position`, and a
+site's `latitude` and `longitude`. On a marked column NetBox's filters work
+(_=_, _not_, the comparisons, _is empty_), each value is sent on the column's
+scale (`10.5` as `10.50`; a value finer than the scale, `9.001`, or past its
+precision equals nothing, as in NetBox), sorting is by value, and the column
+reads as a number, as in NetBox mode. A decimal the replica does not mark is
+refused by name, and is not sorted on.
 
 The replica has no **negation**, so the data source answers one exactly
 itself, with NetBox's meaning: a row is dropped when its value matches, a row
@@ -413,9 +426,9 @@ replica joins in, even where the column shows more (`vrf` shows `name (rd)`),
 which is how NetBox orders most related objects (a site, a VRF, a device by
 name first; [Known divergences](#known-divergences) lists the others). Sorting
 on a related name whose target has no data is dropped and stated in a panel
-note. So is sorting on a decimal the replica stores as text (a rack's `weight`,
-a device's `position`, a VM's `vcpus`), which would put `10.00` before `9.00`;
-**Sort by** does not offer those.
+note. So is sorting on a decimal the replica stores as text without marking it
+(a VM's `vcpus`, a device type's `u_height`), which would put `10.00` before
+`9.00`; **Sort by** does not offer those ([Decimals](#what-a-query-returns)).
 
 A name NetBox sorts naturally — one it declares with its `natural_sort`
 collation: a device's, a site's, an interface's, a VM's, a VRF's `name`, and a
@@ -639,8 +652,9 @@ data source in NetBox mode; both can coexist on one Grafana.
 - **Regular expressions**, and **OR between text matches**: a text match takes
   one value and appears once per field and operator, since NetBox ORs several and
   the replica cannot; equality takes several.
-- **Decimal and date/time filters**, which the replica stores as text, and
-  **sorting by a decimal**, for the same reason.
+- **Date/time filters**, which the replica stores as text, and **filters and
+  sorting on a decimal the replica does not mark** as one, for the same reason
+  ([Decimals](#what-a-query-returns)).
 - **A prefix's `contains` with several values**, an IP range's `contains`, and
   `parent`, `mask_length` and `family` in an IP enrichment scope.
 - **Filters NetBox applies through more than one relation or a reverse one**

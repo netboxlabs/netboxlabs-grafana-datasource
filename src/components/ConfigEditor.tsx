@@ -151,7 +151,10 @@ export function ConfigEditor(props: Props) {
               // URL is edited, or a freshly entered replica token sent to the
               // NetBox host the URL still names. Both are cleared, so both
               // have to be re-entered; Save & test names the missing one until
-              // then.
+              // then. The mode already selected, picked again, is no switch.
+              if (v.value === mode) {
+                return;
+              }
               onOptionsChange({
                 ...options,
                 url: '',

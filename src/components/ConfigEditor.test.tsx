@@ -373,6 +373,30 @@ describe('replica-cache mode', () => {
     );
   });
 
+  // Picking the mode already selected is no switch: react-select still calls
+  // onChange for it, and clearing there wiped a working URL and token.
+  it('keeps the URL and token when the current mode is picked again', async () => {
+    const onOptionsChange = jest.fn();
+    render(
+      <ConfigEditor
+        options={
+          {
+            ...makeOptions(
+              { mode: 'netbox', url: 'https://netbox.example.com' },
+              { url: 'https://netbox.example.com' }
+            ),
+            secureJsonFields: { apiToken: true },
+          } as any
+        }
+        onOptionsChange={onOptionsChange}
+      />
+    );
+    fireEvent.keyDown(screen.getByLabelText('Mode'), { key: 'ArrowDown' });
+    fireEvent.click(within(await screen.findByLabelText('Select options menu')).getByText('NetBox API'));
+
+    expect(onOptionsChange).not.toHaveBeenCalled();
+  });
+
   // The differences between the modes live in docs/REPLICA-CACHE.md and in the
   // query editor at the point of failure, not in a warning label on the
   // connection form.

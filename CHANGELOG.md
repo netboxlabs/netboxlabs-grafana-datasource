@@ -30,12 +30,16 @@
   module bays and module types, where the replica serves it.
 - **Topology, Topology edges and IP enrichment work in replica-cache mode.**
   Where cache mode differs from NetBox: `docs/REPLICA-CACHE.md`.
+
+## 1.2.0 (2026-12-21)
+
 - **Topology edges name the interface at each end.** Four new columns
   (`device_interface`, `device_interface_id`, `peer_interface`, `peer_interface_id`)
   tell parallel links apart. They add to a SQL expression's cell count, so a rule
   near the limit may need a narrower Device filter.
 - **Go 1.27.5 and golang.org/x/net 0.64.0.** They fix six Go advisories from
   2026-12-08, all reachable from the backend's code.
+- **Grafana plugin SDK for Go 0.303.3**, its latest release.
 
 ## 1.1.1 (2026-12-09)
 

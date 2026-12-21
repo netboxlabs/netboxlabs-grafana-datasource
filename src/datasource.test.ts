@@ -499,16 +499,14 @@ describe('metricFindQuery degradation', () => {
       rows: [{ site: 'DC-Northeast' }],
       warnings: ['Related names from dcim/sites are missing for 3 of the 5 objects referenced here.'],
     });
-    await expect(
-      ds.metricFindQuery({ refId: 'v', objectType: 'dcim/devices', valueField: 'site' })
-    ).rejects.toThrow(/incomplete list/i);
+    await expect(ds.metricFindQuery({ refId: 'v', objectType: 'dcim/devices', valueField: 'site' })).rejects.toThrow(
+      /incomplete list/i
+    );
   });
 
   it('returns the list when nothing was degraded', async () => {
     const ds = makeDS();
-    (ds as any).runResourceQuery = jest
-      .fn()
-      .mockResolvedValue({ columns: ['site'], rows: [{ site: 'DC-Northeast' }] });
+    (ds as any).runResourceQuery = jest.fn().mockResolvedValue({ columns: ['site'], rows: [{ site: 'DC-Northeast' }] });
     expect(await ds.metricFindQuery({ refId: 'v', objectType: 'dcim/devices', valueField: 'site' })).toEqual([
       { text: 'DC-Northeast', value: 'DC-Northeast' },
     ]);
@@ -516,30 +514,49 @@ describe('metricFindQuery degradation', () => {
 });
 
 describe('metricFindQuery truncation', () => {
-  // Measured on a 6.8M-device instance: a `site` variable over devices reads
+  const cacheDS = () => {
+    const ds = makeDS();
+    (ds as any).datasourceInstanceSettings = { jsonData: { mode: 'replica-cache' } };
+    return ds;
+  };
+
+  // Measured on a 6.8M-device replica: a `site` variable over devices reads
   // the first 1,000 devices and finds ONE distinct site out of 4,030 that
   // exist. Every panel scoped by it would show a single site while looking
   // like the whole estate.
-  it('refuses a list that did not cover the match count', async () => {
-    const ds = makeDS();
+  it('refuses a list that did not cover the match count in replica-cache mode', async () => {
+    const ds = cacheDS();
     (ds as any).runResourceQuery = jest.fn().mockResolvedValue({
       columns: ['site'],
       rows: [{ site: 'DC-Northeast' }],
       total: 6824570,
     });
-    await expect(
-      ds.metricFindQuery({ refId: 'v', objectType: 'dcim/devices', valueField: 'site' })
-    ).rejects.toThrow(/may be missing values/i);
+    await expect(ds.metricFindQuery({ refId: 'v', objectType: 'dcim/devices', valueField: 'site' })).rejects.toThrow(
+      /may be missing values/i
+    );
   });
 
   it('names what to do about it', async () => {
-    const ds = makeDS();
+    const ds = cacheDS();
     (ds as any).runResourceQuery = jest
       .fn()
       .mockResolvedValue({ columns: ['site'], rows: [{ site: 'A' }], total: 4030 });
-    await expect(
-      ds.metricFindQuery({ refId: 'v', objectType: 'dcim/devices', valueField: 'site' })
-    ).rejects.toThrow(/Query the object type that owns this field/i);
+    await expect(ds.metricFindQuery({ refId: 'v', objectType: 'dcim/devices', valueField: 'site' })).rejects.toThrow(
+      /Query the object type that owns this field/i
+    );
+  });
+
+  // NetBox mode lists what it read, as released versions do: a variable past
+  // 1,000 matches (device names on a larger NetBox) keeps working on upgrade.
+  it('lists what it read in NetBox mode, past the match count too', async () => {
+    const ds = makeDS();
+    (ds as any).runResourceQuery = jest
+      .fn()
+      .mockResolvedValue({ columns: ['name'], rows: [{ name: 'leaf-1' }, { name: 'leaf-2' }], total: 1500 });
+    expect(await ds.metricFindQuery({ refId: 'v', objectType: 'dcim/devices', valueField: 'name' })).toEqual([
+      { text: 'leaf-1', value: 'leaf-1' },
+      { text: 'leaf-2', value: 'leaf-2' },
+    ]);
   });
 
   it('accepts a list that covers every matching object', async () => {

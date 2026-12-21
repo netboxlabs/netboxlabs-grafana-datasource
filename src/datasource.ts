@@ -291,9 +291,14 @@ export class DataSource extends DataSourceWithBackend<NetBoxQuery, NetBoxDataSou
     //
     // The message says what to do, because the fix is usually to ask the object
     // type that owns the field instead of deriving it from a larger one.
+    //
+    // Replica-cache mode only. NetBox mode lists what it read, as every
+    // released version has: a variable past 1,000 matches there (device names
+    // on a 1,500-device NetBox) is in use today, and refusing it would break
+    // those dashboards on upgrade.
     const total = res.total ?? 0;
     const rows = res.rows ?? [];
-    if (total > rows.length) {
+    if (total > rows.length && this.datasourceInstanceSettings?.jsonData?.mode === 'replica-cache') {
       throw new Error(
         `This variable read ${rows.length.toLocaleString()} of ${total.toLocaleString()} matching ${
           query.objectType

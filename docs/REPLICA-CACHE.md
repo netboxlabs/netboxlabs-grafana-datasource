@@ -420,6 +420,13 @@ route distinguisher alone, which a table that references a VRF shows beside the
 name (`name (rd)`, as NetBox mode does), and a VRF may have none: filter by
 `vrf_id`, with the ids from the VRFs table's `id`.
 
+A variable reads up to 1,000 objects. When more match, it fails, saying how
+many it read of how many matched, where NetBox mode lists the values of the
+ones it read: on a large replica those can be a fraction of the values (a
+`site` variable over devices finds one site in the first 1,000 devices). Take
+the values from the table that owns them (`name` or `slug` on the sites), or
+add filters.
+
 **Sorting** works on stored columns and on related names (`site`, `-role`), and
 the **Sort by** list offers exactly those. A related name sorts by the name the
 replica joins in, even where the column shows more (`vrf` shows `name (rd)`),
@@ -575,6 +582,9 @@ ignores it, its data being live.
 Where a datasource in replica-cache mode answers differently from one in NetBox
 mode on the same data:
 
+- **A variable over more than 1,000 matching objects** fails, where NetBox
+  mode lists the values of the first 1,000 (see
+  [Variables](#what-a-query-returns)).
 - **Choice labels** are NetBox's built-in ones. An instance's own
   `FIELD_CHOICES` overrides are not in its database, so such a value is shown as
   stored.

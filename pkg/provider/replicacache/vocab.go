@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+
+	"github.com/netboxlabs/netboxlabs-grafana-datasource/pkg/provider"
 )
 
 // filterVocabJSON is NetBox's filter vocabulary: model label -> filter name ->
@@ -158,4 +160,21 @@ func pickVocab(alts []vocabEntry, e entity) vocabEntry {
 		return vocabEntry{}
 	}
 	return alts[0]
+}
+
+// textDecimal reports whether name is a stored column NetBox holds as a
+// decimal and the replica as text: the vocabulary refuses its filter as a
+// decimal, and the catalogue does not type it as a number. Text sorts by its
+// characters, 10.00 before 9.00, so a query does not sort on it.
+func textDecimal(e entity, name string) bool {
+	col, stored := e.column(name)
+	if !stored || fieldTypeOf(col.Type) == provider.FieldTypeNumber {
+		return false
+	}
+	vocab, covered := vocabFor(e.Table)
+	if !covered {
+		return false
+	}
+	entry := pickVocab(vocab[name], e)
+	return entry.Kind == kindRefuse && entry.Reason == "decimal"
 }

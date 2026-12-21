@@ -853,6 +853,70 @@ func TestFields_SortableIsWhatAQueryCanSortBy(t *testing.T) {
 	}
 }
 
+// NetBox holds a rack's weight as a decimal and the replica stores it as text,
+// which sorts 10.00 before 9.00: a panel sorted so would look ordered and be
+// wrong. The ordering is dropped with a note, Sort by does not offer the column,
+// and a replica that types the column as a number sorts on it as asked.
+func TestQueryDoesNotSortDecimalStoredAsText(t *testing.T) {
+	racks := func(weightType string) (*fakeService, *Provider) {
+		f := newFakeService()
+		f.addEntity("dcim/racks", "id:BIGINT:pk", "name:VARCHAR", "weight:"+weightType)
+		f.entities["dcim/racks"] = []map[string]interface{}{
+			{"id": float64(1), "name": "R1", "weight": "9.00"},
+			{"id": float64(2), "name": "R2", "weight": "10.00"},
+		}
+		return f, newTestProvider(t, f)
+	}
+	ctx := context.Background()
+	sortableByName := func(p *Provider) map[string]bool {
+		fields, err := p.Fields(ctx, "dcim/racks")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, fl := range fields {
+			out[fl.Name] = fl.Sortable
+		}
+		return out
+	}
+
+	f, p := racks("VARCHAR")
+	want := `Rows are not sorted by "weight": the replica stores this decimal as text, which sorts 10 before 9.`
+	for _, ordering := range []string{"weight", "-weight", " -weight "} {
+		f.forget()
+		res, err := p.Query(ctx, provider.QuerySpec{ObjectType: "dcim/racks", Ordering: ordering})
+		if err != nil {
+			t.Fatalf("ordering %q: %v", ordering, err)
+		}
+		if r, ok := f.requestWith("dcim/racks", "sort"); ok {
+			t.Errorf("ordering %q sent sort=%s, want no sort", ordering, r.query.Get("sort"))
+		}
+		if !slices.Contains(res.Notes, want) {
+			t.Errorf("ordering %q: notes %q, want %q", ordering, res.Notes, want)
+		}
+	}
+	if s := sortableByName(p); s["weight"] || !s["name"] {
+		t.Errorf("Sortable %v, want weight left out and name kept", s)
+	}
+
+	f, p = racks("DECIMAL(8,2)")
+	res, err := p.Query(ctx, provider.QuerySpec{ObjectType: "dcim/racks", Ordering: "-weight"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := f.requestWith("dcim/racks", "sort"); !ok || r.query.Get("sort") != "-weight" {
+		t.Errorf("a DECIMAL column: sort sent %v %q, want -weight", ok, r.query.Get("sort"))
+	}
+	for _, n := range res.Notes {
+		if strings.Contains(n, "not sorted") {
+			t.Errorf("a DECIMAL column: note %q", n)
+		}
+	}
+	if s := sortableByName(p); !s["weight"] {
+		t.Errorf("a DECIMAL column: Sortable %v, want weight", s)
+	}
+}
+
 // Rows show a choice by its label ("Active") and <field>_value is how a panel
 // reads the stored value ("active"). A query accepts the alias, so Return fields
 // has to offer it: with only the physical columns there is nothing to pick.

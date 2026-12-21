@@ -413,7 +413,9 @@ replica joins in, even where the column shows more (`vrf` shows `name (rd)`),
 which is how NetBox orders most related objects (a site, a VRF, a device by
 name first; [Known divergences](#known-divergences) lists the others). Sorting
 on a related name whose target has no data is dropped and stated in a panel
-note.
+note. So is sorting on a decimal the replica stores as text (a rack's `weight`,
+a device's `position`, a VM's `vcpus`), which would put `10.00` before `9.00`;
+**Sort by** does not offer those.
 
 A name NetBox sorts naturally — one it declares with its `natural_sort`
 collation: a device's, a site's, an interface's, a VM's, a VRF's `name`, and a
@@ -637,7 +639,8 @@ data source in NetBox mode; both can coexist on one Grafana.
 - **Regular expressions**, and **OR between text matches**: a text match takes
   one value and appears once per field and operator, since NetBox ORs several and
   the replica cannot; equality takes several.
-- **Decimal and date/time filters**, which the replica stores as text.
+- **Decimal and date/time filters**, which the replica stores as text, and
+  **sorting by a decimal**, for the same reason.
 - **A prefix's `contains` with several values**, an IP range's `contains`, and
   `parent`, `mask_length` and `family` in an IP enrichment scope.
 - **Filters NetBox applies through more than one relation or a reverse one**

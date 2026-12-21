@@ -318,10 +318,10 @@ type cfEntry struct {
 // gets it where the value is an id (see addCustomFieldIDAliases).
 //
 // Sortable marks what a query's Ordering accepts, which is the editor's Sort by
-// list here: the stored columns and the available expansions (planRequest sorts
-// on those and puts a note on anything else). The <field>_value aliases, the
-// custom fields and the link are built from rows after they are read, so they
-// are listed and not sortable.
+// list here: the stored columns but a decimal the replica holds as text, and the
+// available expansions (planRequest sorts on those and puts a note on anything
+// else). The <field>_value aliases, the custom fields and the link are built
+// from rows after they are read, so they are listed and not sortable.
 func (p *Provider) Fields(ctx context.Context, objectType string) ([]provider.Field, error) {
 	if err := rejectBranch(ctx); err != nil {
 		return nil, err
@@ -343,7 +343,7 @@ func (p *Provider) Fields(ctx context.Context, objectType string) ([]provider.Fi
 			continue
 		}
 		t := fieldTypeOf(col.Type)
-		out = append(out, provider.Field{Name: col.Name, Type: t, Sortable: true})
+		out = append(out, provider.Field{Name: col.Name, Type: t, Sortable: !textDecimal(e, col.Name)})
 		if slices.Contains(choices, col.Name) {
 			out = append(out, provider.Field{Name: col.Name + "_value", Type: t})
 		}

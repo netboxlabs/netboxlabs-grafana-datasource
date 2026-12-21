@@ -414,6 +414,8 @@ func planRequest(e entity, spec provider.QuerySpec) request {
 		field = strings.TrimSpace(field)
 		via, _, isExpansion := e.expandedColumn(field)
 		switch {
+		case textDecimal(e, field):
+			r.notes = append(r.notes, fmt.Sprintf("Rows are not sorted by %q: the replica stores this decimal as text, which sorts 10 before 9.", field))
 		case e.has(field):
 			r.sort = direction + field
 		case isExpansion && via.Ref.Available:

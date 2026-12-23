@@ -324,8 +324,13 @@ type ignoredParam struct {
 // NetBox ignoring it. Both over half but short of every row points both
 // ways: a boolean NetBox applies (one whose false keeps every row, or with
 // rows added on both sides), or one it ignores as rows go.
+//
+// With cursor paging on, nothing is counted (firstRowVerdict).
 func (p *Provider) positiveVerdict(ctx context.Context, objectType, key string) verdict {
-	n, counted, invalid, ok := p.probe(ctx, objectType, url.Values{key: {probeValue}}, key, false)
+	if p.cursorPaging {
+		return p.firstRowVerdict(ctx, objectType, key)
+	}
+	n, invalid, ok := p.probeCount(ctx, objectType, url.Values{key: {probeValue}}, key)
 	switch {
 	case !ok:
 		return verdictUnknown
@@ -333,10 +338,6 @@ func (p *Provider) positiveVerdict(ctx context.Context, objectType, key string) 
 		return verdictApplied
 	case n == 0:
 		return p.rowsExist(ctx, objectType)
-	case !counted:
-		if n, invalid, ok = p.probeCount(ctx, objectType, url.Values{key: {probeValue}}, key); !ok || invalid {
-			return verdictUnknown
-		}
 	}
 	total, invalid, ok := p.probeCount(ctx, objectType, url.Values{}, "")
 	switch {
@@ -362,6 +363,80 @@ func (p *Provider) positiveVerdict(ctx context.Context, objectType, key string) 
 		return verdictIgnored
 	}
 	return verdictUnknown
+}
+
+// firstRowVerdict is positiveVerdict where NetBox pages by cursor, which is
+// on because counting is too slow there: the first row of each answer is
+// read instead, uncounted. Rows come in primary-key order then, and rows
+// added meanwhile come last. A parameter NetBox ignores answers every value
+// with the first of every row. One that answers a value no row holds
+// (probeValue) with a 400 naming it, or no rows while rows exist (rowsExist),
+// or another first row, is applied; so is one that answers true or false so,
+// as no row is both. A first row removed meanwhile reads as applied, and the
+// filter is sent.
+func (p *Provider) firstRowVerdict(ctx context.Context, objectType, key string) verdict {
+	id, invalid, ok := p.firstRow(ctx, objectType, url.Values{key: {probeValue}}, key)
+	switch {
+	case !ok:
+		return verdictUnknown
+	case invalid:
+		return verdictApplied
+	case id == "":
+		return p.rowsExist(ctx, objectType)
+	}
+	first, _, ok := p.firstRow(ctx, objectType, url.Values{}, "")
+	switch {
+	case !ok:
+		return verdictUnknown
+	case first == "":
+		return verdictOpen
+	case id != first:
+		return verdictApplied
+	}
+	for _, v := range []string{"true", "false"} {
+		id, invalid, ok := p.firstRow(ctx, objectType, url.Values{key: {v}}, key)
+		switch {
+		case !ok:
+			return verdictUnknown
+		case invalid || id != first:
+			return verdictApplied
+		}
+	}
+	return verdictIgnored
+}
+
+// firstRow is the id of the first row q matches on objectType's list
+// endpoint, by primary key and uncounted (cursor paging), or "" for none.
+// invalid and ok are as probe's.
+func (p *Provider) firstRow(ctx context.Context, objectType string, q url.Values, blame string) (id string, invalid, ok bool) {
+	q.Set("brief", "true")
+	res, err := p.fetchList(ctx, objectType, q, 1, true)
+	if bad, named := badRequestNaming(err, blame); bad {
+		return "", named, named
+	}
+	if err != nil {
+		return "", false, false
+	}
+	if len(res.rows) == 0 {
+		return "", false, true
+	}
+	var row struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if json.Unmarshal(res.rows[0], &row) != nil || len(row.ID) == 0 {
+		return "", false, false
+	}
+	return string(row.ID), false, true
+}
+
+// badRequestNaming reports whether err is a 400, and whether its body names
+// blame: NetBox refusing that parameter's value.
+func badRequestNaming(err error, blame string) (bad, named bool) {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+		return false, false
+	}
+	return true, blame != "" && slices.Contains(blamedParams(apiErr.Body), blame)
 }
 
 // rowsExist is verdictApplied when objectType's list endpoint has any row
@@ -524,9 +599,7 @@ func (p *Provider) probe(ctx context.Context, objectType string, q url.Values, b
 	q.Set("brief", "true")
 	cursor := p.cursorPaging && !count
 	res, err := p.fetchList(ctx, objectType, q, 1, cursor)
-	var apiErr *APIError
-	if errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest {
-		named := blame != "" && slices.Contains(blamedParams(apiErr.Body), blame)
+	if bad, named := badRequestNaming(err, blame); bad {
 		return 0, false, named, named
 	}
 	switch {

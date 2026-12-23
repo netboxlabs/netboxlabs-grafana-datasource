@@ -335,10 +335,14 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 			count += 2 * int(n)
 		}
 		if cursor {
-			// No count, and the first row if any: NetBox pages by cursor.
+			// No count, and the first row if any, by primary key: NetBox pages
+			// by cursor. Rows added meanwhile come after the five.
 			results := ""
-			if count > 0 {
-				results = `{"id":1}`
+			switch {
+			case count > 0 && rows != 0:
+				results = fmt.Sprintf(`{"id":%d}`, bits.TrailingZeros8(rows)+1)
+			case count > 0:
+				results = `{"id":100}`
 			}
 			_, _ = fmt.Fprintf(w, `{"next":null,"results":[%s]}`, results)
 			return
@@ -453,15 +457,17 @@ func TestResolveScope_SendsFiltersNetBoxApplies(t *testing.T) {
 }
 
 // NetBox's answers are separate requests, not one snapshot: addresses created
-// between them must not read as a filter applied.
+// between them must not read as a filter applied, counted or by cursor.
 func TestResolveScope_RowsAddedMeanwhileDontHideAnIgnoredFilter(t *testing.T) {
-	for _, f := range []provider.Filter{
-		{Field: "tennant", Value: "acme"},
-		{Field: "cf_flag", Operator: "n", Value: "true"},
-	} {
-		p, _ := scopeFake{drift: true}.start(t)
-		if _, err := p.ResolveScope(context.Background(), []provider.Filter{f}, []string{"ip"}, 10); provider.Classify(err) == nil {
-			t.Errorf("%s: err = %v, want an unknown-filter refusal", f.Field, err)
+	for _, cursor := range []bool{false, true} {
+		for _, f := range []provider.Filter{
+			{Field: "tennant", Value: "acme"},
+			{Field: "cf_flag", Operator: "n", Value: "true"},
+		} {
+			p, _ := scopeFake{drift: true, cursor: cursor}.start(t)
+			if _, err := p.ResolveScope(context.Background(), []provider.Filter{f}, []string{"ip"}, 10); provider.Classify(err) == nil {
+				t.Errorf("cursor %v, %s: err = %v, want an unknown-filter refusal", cursor, f.Field, err)
+			}
 		}
 	}
 }
@@ -600,17 +606,19 @@ func TestResolveScope_KeepsNetBoxsAnswer(t *testing.T) {
 // read as ignored, however few rows its value matches: it is asked beside its
 // positive form, in one request.
 func TestResolveScope_RowsAddedMeanwhileDontRefuseANegation(t *testing.T) {
-	for _, f := range []provider.Filter{
-		{Field: "cf_rack_u", Operator: "n", Value: "3"},
-		{Field: "cf_owner_", Operator: "n", Value: "acme"},
-		{Field: "cf_color", Operator: "nisw", Value: "acme"},
-	} {
-		p, c := scopeFake{drift: true}.start(t)
-		if _, err := p.ResolveScope(context.Background(), []provider.Filter{f}, []string{"ip"}, 10); err != nil {
-			t.Errorf("%s__%s: err = %v, want the scope listed", f.Field, f.Operator, err)
-		}
-		if n := c.wholes.Load(); n != 0 {
-			t.Errorf("%s__%s: every row was counted %d times, want none", f.Field, f.Operator, n)
+	for _, cursor := range []bool{false, true} {
+		for _, f := range []provider.Filter{
+			{Field: "cf_rack_u", Operator: "n", Value: "3"},
+			{Field: "cf_owner_", Operator: "n", Value: "acme"},
+			{Field: "cf_color", Operator: "nisw", Value: "acme"},
+		} {
+			p, c := scopeFake{drift: true, cursor: cursor}.start(t)
+			if _, err := p.ResolveScope(context.Background(), []provider.Filter{f}, []string{"ip"}, 10); err != nil {
+				t.Errorf("cursor %v, %s__%s: err = %v, want the scope listed", cursor, f.Field, f.Operator, err)
+			}
+			if n := c.wholes.Load(); n != 0 {
+				t.Errorf("cursor %v, %s__%s: every row was counted %d times, want none", cursor, f.Field, f.Operator, n)
+			}
 		}
 	}
 }
@@ -864,6 +872,45 @@ func TestQuery_KeepsAnAnswerNetBoxCouldntGiveBriefly(t *testing.T) {
 	}
 }
 
+// With cursor paging, a parameter is judged by the first row, by primary key,
+// of each answer. One NetBox ignores answers every value with the first of
+// every row; one it applies answers the value no row holds, or true or false,
+// with no rows or another first row. A first row removed meanwhile reads as
+// applied, and the filter is sent.
+func TestFirstRowVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first map[string]int // the first row's id by the value of flag; "" is every row, 0 none
+		want  verdict
+	}{
+		{"applied, the value no row holds answers none", map[string]int{"": 1}, verdictApplied},
+		{"applied, the value no row holds answers another row", map[string]int{"": 1, probeValue: 7, "true": 1, "false": 1}, verdictApplied},
+		{"applied boolean, false starts later", map[string]int{"": 1, probeValue: 1, "true": 1, "false": 4}, verdictApplied},
+		{"applied boolean, nothing false", map[string]int{"": 1, probeValue: 1, "true": 1}, verdictApplied},
+		{"ignored", map[string]int{"": 1, probeValue: 1, "true": 1, "false": 1}, verdictIgnored},
+		{"ignored, first row removed meanwhile", map[string]int{"": 1, probeValue: 1, "true": 2, "false": 2}, verdictApplied},
+		{"no rows", map[string]int{}, verdictOpen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !r.URL.Query().Has(startParam) {
+					t.Errorf("request %s isn't by cursor", r.URL.RawQuery)
+				}
+				results := ""
+				if id := tc.first[r.URL.Query().Get("flag")]; id != 0 {
+					results = fmt.Sprintf(`{"id":%d}`, id)
+				}
+				_, _ = fmt.Fprintf(w, `{"next":null,"results":[%s]}`, results)
+			}))
+			t.Cleanup(srv.Close)
+			p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second}, WithCursorPaging(true))
+			if got := p.positiveVerdict(context.Background(), "dcim/devices", "flag"); got != tc.want {
+				t.Errorf("verdict = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 // A 400 is NetBox reading the filter only when it names the filter. One that
 // names another parameter (brief, say) says nothing of it, so it isn't taken
 // as NetBox applying it, and the filter is sent.
@@ -888,24 +935,29 @@ func TestPositiveVerdict_A400NamingAnotherParameter(t *testing.T) {
 	}
 }
 
-// With cursor paging on, NetBox isn't asked to count what only needs an
-// answer of whether anything matches: a filter NetBox applies, and the rows
-// that exist, are settled without a count. One it ignores is still refused,
-// counted.
+// With cursor paging on, NetBox isn't asked to count anything the check can
+// tell from rows: a filter NetBox applies, a boolean among them, and one it
+// ignores are told apart by first rows, uncounted, and the rows that exist
+// are seen without a count. A negation counts only what its positive form
+// matches, never the whole table.
 func TestQuery_CursorPagingProbesWithoutCounting(t *testing.T) {
 	p, c := scopeFake{cursor: true}.start(t)
 	_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: []provider.Filter{
-		{Field: "cf_owner_ref", Value: "acme"}, {Field: "cf_rack_u", Operator: "n", Value: "3"}, {Field: "cf_color", Operator: "nisw", Value: "acme"},
+		{Field: "cf_owner_ref", Value: "acme"}, {Field: "cf_flag", Value: "true"},
+		{Field: "cf_rack_u", Operator: "n", Value: "3"}, {Field: "cf_color", Operator: "nisw", Value: "acme"},
 	}})
 	if err != nil {
 		t.Fatalf("err = %v, want the listing to run", err)
 	}
-	if n := c.counted.Load(); n != 0 {
-		t.Errorf("NetBox counted %d of the check's requests, want none", n)
-	}
 	_, err = p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: []provider.Filter{{Field: "tennant", Value: "acme"}}})
 	if u := provider.Classify(err); u == nil || u.Filter != "tennant" {
 		t.Errorf("err = %v, want tennant refused", err)
+	}
+	if n := c.counted.Load(); n != 0 {
+		t.Errorf("NetBox counted %d of the check's requests, want none", n)
+	}
+	if n := c.wholes.Load(); n != 0 {
+		t.Errorf("NetBox counted every row %d times, want none", n)
 	}
 }
 

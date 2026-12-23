@@ -122,15 +122,16 @@ var fakeNetBoxFilters = map[string]fakeFilter{
 
 // scopeFake is a NetBox for the scope check: the schema (schemaStatus other
 // than 200 refuses it) and the address listing, whose filters are filters
-// (fakeNetBoxFilters when nil), over five addresses or, when empty is set,
-// none. The check's own requests ask for brief rows; probeStatus other than
+// (fakeNetBoxFilters when nil), over five addresses or, while empty holds
+// true, none. The check's own requests ask for brief rows; probeStatus other than
 // 200 refuses them, and drift adds a row to each answer that is every row, as
 // if addresses were being created meanwhile.
 type scopeFake struct {
 	schema                    string
 	schemaStatus, probeStatus int
 	filters                   map[string]fakeFilter
-	empty, drift              bool
+	empty                     *atomic.Bool
+	drift                     bool
 }
 
 // scopeFakeCounts is what a scopeFake counts: scope listings, schema reads and
@@ -183,7 +184,7 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 		case code != http.StatusOK:
 			w.WriteHeader(code)
 			return
-		case f.empty:
+		case f.empty != nil && f.empty.Load():
 			count = 0
 		case f.drift && count == 5:
 			count += int(n)
@@ -390,11 +391,38 @@ func TestResolveScope_KeepsNetBoxsAnswer(t *testing.T) {
 		t.Errorf("NetBox was asked %d times, want 4: three values and the count of every row, once", n)
 	}
 	before := c.probes.Load()
-	for _, v := range []string{"acme", "acme", "nobody"} {
-		_, _ = p.ResolveScope(context.Background(), []provider.Filter{{Field: "cf_owner_ref", Operator: "n", Value: v}}, []string{"ip"}, 10)
+	for range 2 {
+		_, _ = p.ResolveScope(context.Background(), []provider.Filter{{Field: "cf_owner_ref", Operator: "n", Value: "acme"}}, []string{"ip"}, 10)
 	}
-	if n := c.probes.Load() - before; n != 4 {
-		t.Errorf("NetBox was asked %d times about the negation, want 4: three for acme, once, and one for nobody", n)
+	if n := c.probes.Load() - before; n != 3 {
+		t.Errorf("NetBox was asked %d times about the negation, want 3, once", n)
+	}
+}
+
+// That nothing a negation names is held, or that there are no addresses at
+// all, is true only until rows change, so it isn't kept: the next evaluation
+// asks again, and refuses once the rows are there.
+func TestResolveScope_AsksAgainWhileNothingIsHeld(t *testing.T) {
+	p, c := scopeFake{}.start(t)
+	for range 2 {
+		if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "cf_owner_ref", Operator: "n", Value: "nobody"}}, []string{"ip"}, 10); err != nil {
+			t.Fatalf("err = %v, want the scope listed", err)
+		}
+	}
+	if n := c.probes.Load(); n != 2 {
+		t.Errorf("NetBox was asked %d times, want 2: once per evaluation", n)
+	}
+
+	var empty atomic.Bool
+	empty.Store(true)
+	p, _ = scopeFake{empty: &empty}.start(t)
+	f := []provider.Filter{{Field: "tennant", Value: "acme"}}
+	if _, err := p.ResolveScope(context.Background(), f, []string{"ip"}, 10); err != nil {
+		t.Fatalf("err = %v, want the empty scope listed", err)
+	}
+	empty.Store(false)
+	if _, err := p.ResolveScope(context.Background(), f, []string{"ip"}, 10); provider.Classify(err) == nil {
+		t.Fatalf("err = %v, want tennant refused once there are addresses", err)
 	}
 }
 
@@ -418,7 +446,9 @@ func TestResolveScope_LetsThroughWhenNetBoxCantSay(t *testing.T) {
 // With no addresses at all an ignored filter widens nothing, so nothing is
 // refused.
 func TestResolveScope_EmptyTableRefusesNothing(t *testing.T) {
-	p, _ := scopeFake{empty: true}.start(t)
+	var empty atomic.Bool
+	empty.Store(true)
+	p, _ := scopeFake{empty: &empty}.start(t)
 	for _, f := range []provider.Filter{{Field: "tennant", Value: "acme"}, {Field: "tennant", Operator: "n", Value: "acme"}} {
 		if _, err := p.ResolveScope(context.Background(), []provider.Filter{f}, []string{"ip"}, 10); err != nil {
 			t.Errorf("err = %v, want the empty scope listed", err)

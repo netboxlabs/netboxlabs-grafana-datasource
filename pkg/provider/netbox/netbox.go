@@ -31,6 +31,12 @@ const cacheTTL = 5 * time.Minute
 // schema changes only on a NetBox upgrade, so this is much longer than cacheTTL.
 const schemaTTL = 30 * time.Minute
 
+// schemaRetryTTL is how long a failed schema read is remembered, so the
+// callers that run on every rule evaluation (a scope's filter check) don't
+// each ask NetBox to render the whole document again and wait for it. Every
+// schema reader already treats a failure as "can't say" and falls back.
+const schemaRetryTTL = time.Minute
+
 // objectTypeFailureTTL is how long a FAILED read of the object-type map is
 // remembered — 30x shorter than the cacheTTL a successful read earns, and the
 // asymmetry is the whole design.
@@ -104,6 +110,9 @@ type Provider struct {
 	// schemaFlightByBranch is the in-progress schema fetch per branch, so
 	// panels opening together on a cold cache wait for one download.
 	schemaFlightByBranch map[string]*schemaFlight
+	// schemaFailedByBranch is the last failed schema read per branch, answered
+	// from here until it expires (schemaRetryTTL) instead of read again.
+	schemaFailedByBranch map[string]schemaFailure
 
 	// customFieldsByBranch caches the custom-field type index (see
 	// customFieldTypes) keyed the same way, for the same reason: a branch can
@@ -195,6 +204,11 @@ type schemaCacheEntry struct {
 	params map[string]map[string]bool
 	dims   dimIndex
 	expiry time.Time
+}
+
+type schemaFailure struct {
+	err   error
+	until time.Time
 }
 
 type fieldsCacheEntry struct {
@@ -1448,6 +1462,10 @@ func (p *Provider) schema(ctx context.Context) (schemaCacheEntry, error) {
 		p.mu.Unlock()
 		return e, nil
 	}
+	if f, ok := p.schemaFailedByBranch[branch]; ok && time.Now().Before(f.until) {
+		p.mu.Unlock()
+		return schemaCacheEntry{}, f.err
+	}
 	flight := p.schemaFlightByBranch[branch]
 	if flight == nil {
 		flight = &schemaFlight{done: make(chan struct{})}
@@ -1485,6 +1503,13 @@ func (p *Provider) runSchemaFetch(ctx context.Context, branch string, flight *sc
 		}
 		dropExpired(p.schemaByBranch, time.Now(), func(e schemaCacheEntry) time.Time { return e.expiry })
 		p.schemaByBranch[branch] = flight.entry
+		delete(p.schemaFailedByBranch, branch)
+	} else {
+		if p.schemaFailedByBranch == nil {
+			p.schemaFailedByBranch = map[string]schemaFailure{}
+		}
+		dropExpired(p.schemaFailedByBranch, time.Now(), func(f schemaFailure) time.Time { return f.until })
+		p.schemaFailedByBranch[branch] = schemaFailure{err: flight.err, until: time.Now().Add(schemaRetryTTL)}
 	}
 	delete(p.schemaFlightByBranch, branch)
 	p.mu.Unlock()

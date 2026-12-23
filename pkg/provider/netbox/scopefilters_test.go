@@ -26,14 +26,38 @@ var scopeFilterSchema = func() string {
 	return `{"paths":{"/api/ipam/ip-addresses/":{"get":{"parameters":[` + strings.Join(params, ",") + `]}}}}`
 }()
 
+// scopeCustomFields is the custom-field list the scope check reads, shaped as
+// NetBox 4.7.7 lists them. NetBox builds an ip-addresses filter for a field
+// assigned to ipam.ipaddress whose filtering isn't disabled and whose type it
+// can filter (not JSON). Lookups follow the type and filter logic: a text
+// field with loose logic, the default, takes none but __empty, and neither
+// does a boolean. undeclared stands for a list that doesn't say.
+const scopeCustomFields = `{"count":8,"next":null,"results":[
+	{"id":1,"name":"owner_ref","type":{"value":"text"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
+	{"id":2,"name":"owner_","type":{"value":"text"},"filter_logic":{"value":"exact"},"object_types":["ipam.ipaddress"]},
+	{"id":3,"name":"_legacy","type":{"value":"integer"},"filter_logic":{"value":"exact"},"object_types":["dcim.device","ipam.ipaddress"]},
+	{"id":4,"name":"site_code","type":{"value":"text"},"filter_logic":{"value":"loose"},"object_types":["dcim.device"]},
+	{"id":5,"name":"muted","type":{"value":"text"},"filter_logic":{"value":"disabled"},"object_types":["ipam.ipaddress"]},
+	{"id":6,"name":"blob","type":{"value":"json"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
+	{"id":7,"name":"flag","type":{"value":"boolean"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
+	{"id":8,"name":"undeclared","type":{"value":"text"}}]}`
+
 // scopeFilterServer serves the schema (schemaStatus other than 200 refuses
-// it), one custom field named owner_ref (cfStatus other than 200 refuses the
-// list), and an empty address listing, counting the listings it answers.
+// it), scopeCustomFields (cfStatus other than 200 refuses the list), and an
+// empty address listing, counting the listings it answers.
 func scopeFilterServer(t *testing.T, schema string, schemaStatus, cfStatus int) (*Provider, *int32) {
+	p, listings, _ := scopeFilterServerCounting(t, schema, schemaStatus, cfStatus)
+	return p, listings
+}
+
+// scopeFilterServerCounting is scopeFilterServer that also counts the schema
+// reads.
+func scopeFilterServerCounting(t *testing.T, schema string, schemaStatus, cfStatus int) (*Provider, *int32, *int32) {
 	t.Helper()
-	var listings int32
+	var listings, schemaReads int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/schema/", func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&schemaReads, 1)
 		if schemaStatus != http.StatusOK {
 			w.WriteHeader(schemaStatus)
 			return
@@ -45,7 +69,7 @@ func scopeFilterServer(t *testing.T, schema string, schemaStatus, cfStatus int) 
 			w.WriteHeader(cfStatus)
 			return
 		}
-		_, _ = w.Write([]byte(`{"count":1,"next":null,"results":[{"id":1,"name":"owner_ref","type":{"value":"text","label":"Text"},"object_types":["ipam.ipaddress"]}]}`))
+		_, _ = w.Write([]byte(scopeCustomFields))
 	})
 	mux.HandleFunc("/api/ipam/ip-addresses/", func(w http.ResponseWriter, _ *http.Request) {
 		atomic.AddInt32(&listings, 1)
@@ -56,7 +80,7 @@ func scopeFilterServer(t *testing.T, schema string, schemaStatus, cfStatus int) 
 	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
 	p.namesWaitOverride = 2 * time.Second
 	p.customFieldsWaitOverride = 2 * time.Second
-	return p, &listings
+	return p, &listings, &schemaReads
 }
 
 // NetBox answers a query parameter it doesn't know with 200 and every row, so
@@ -74,6 +98,16 @@ func TestResolveScope_RefusesAFilterNetBoxWouldIgnore(t *testing.T) {
 		{"comparison on a text field", []provider.Filter{{Field: "status", Operator: "gt", Value: "1"}}, "status__gt"},
 		{"typo beside a known filter", []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}, {Field: "tennant", Value: "acme"}}, "tennant"},
 		{"custom field this NetBox doesn't have", []provider.Filter{{Field: "cf_owner_reff", Value: "x"}}, "cf_owner_reff"},
+		{"custom field typo with a lookup", []provider.Filter{{Field: "cf_owner_reff", Operator: "n", Value: "x"}}, "cf_owner_reff__n"},
+		{"custom field on another model", []provider.Filter{{Field: "cf_site_code", Value: "LON"}}, "cf_site_code"},
+		{"custom field with filtering off", []provider.Filter{{Field: "cf_muted", Value: "x"}}, "cf_muted"},
+		{"custom field NetBox can't filter", []provider.Filter{{Field: "cf_blob", Value: "1"}}, "cf_blob"},
+		{"lookup on a loose text custom field", []provider.Filter{{Field: "cf_owner_ref", Operator: "ic", Value: "team"}}, "cf_owner_ref__ic"},
+		{"lookup on a boolean custom field", []provider.Filter{{Field: "cf_flag", Operator: "n", Value: "true"}}, "cf_flag__n"},
+		// Declared, but they shape or page the response: none narrows it.
+		{"ordering", []provider.Filter{{Field: "ordering", Value: "address"}}, "ordering"},
+		{"limit", []provider.Filter{{Field: "limit", Value: "5"}}, "limit"},
+		{"brief", []provider.Filter{{Field: "brief", Value: "true"}}, "brief"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, listings := scopeFilterServer(t, scopeFilterSchema, http.StatusOK, http.StatusOK)
@@ -110,7 +144,13 @@ func TestResolveScope_SendsFiltersNetBoxLists(t *testing.T) {
 		{"lookup outside the editor's list", []provider.Filter{{Field: "tag", Operator: "any", Value: "edge"}}},
 		{"number comparison", []provider.Filter{{Field: "mask_length", Operator: "gte", Value: "24"}}},
 		{"known custom field", []provider.Filter{{Field: "cf_owner_ref", Value: "x"}}},
-		{"known custom field, any lookup", []provider.Filter{{Field: "cf_owner_ref", Operator: "ic", Value: "x"}}},
+		{"loose text custom field is empty", []provider.Filter{{Field: "cf_owner_ref", Operator: "empty"}}},
+		{"loose text custom field has any value", []provider.Filter{{Field: "cf_owner_ref", Operator: "nempty"}}},
+		{"exact text custom field, a lookup", []provider.Filter{{Field: "cf_owner_", Operator: "ic", Value: "x"}}},
+		{"custom field name ending in _", []provider.Filter{{Field: "cf_owner_", Value: "x"}}},
+		{"custom field name starting with _, a comparison", []provider.Filter{{Field: "cf__legacy", Operator: "gte", Value: "5"}}},
+		{"boolean custom field", []provider.Filter{{Field: "cf_flag", Value: "true"}}},
+		{"custom field the list doesn't place", []provider.Filter{{Field: "cf_undeclared", Operator: "ic", Value: "x"}}},
 		{"blank row beside a known filter", []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}, {Field: "tennant", Value: " "}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -149,5 +189,44 @@ func TestResolveScope_ListsTheScopeWhenItCannotJudgeAFilter(t *testing.T) {
 				t.Errorf("the listing ran %d times, want 1", n)
 			}
 		})
+	}
+}
+
+// A parameter that pages or shapes the response is never a filter, so it is
+// refused even when the schema can't be read.
+func TestResolveScope_RefusesAResponseParamWithoutASchema(t *testing.T) {
+	p, listings := scopeFilterServer(t, scopeFilterSchema, http.StatusForbidden, http.StatusOK)
+	_, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "ordering", Value: "address"}}, []string{"ip"}, 10)
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUnknownFilter || u.Filter != "ordering" {
+		t.Fatalf("err = %v, want ordering refused", err)
+	}
+	if n := atomic.LoadInt32(listings); n != 0 {
+		t.Errorf("the listing ran %d times", n)
+	}
+}
+
+// Scope queries run on every rule evaluation. A schema NetBox fails to serve
+// is remembered for a while, so each evaluation doesn't ask for the whole
+// document again and wait for it.
+func TestResolveScope_FailedSchemaReadIsNotRepeatedEachQuery(t *testing.T) {
+	p, listings, schemaReads := scopeFilterServerCounting(t, scopeFilterSchema, http.StatusInternalServerError, http.StatusOK)
+	filters := []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}}
+	if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); err != nil {
+		t.Fatal(err)
+	}
+	first := atomic.LoadInt32(schemaReads)
+	if first == 0 {
+		t.Fatal("the first scope query didn't read the schema")
+	}
+	for range 3 {
+		if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := atomic.LoadInt32(schemaReads); n != first {
+		t.Errorf("the schema was read %d times over four queries, want %d (the first query's)", n, first)
+	}
+	if n := atomic.LoadInt32(listings); n != 4 {
+		t.Errorf("the listing ran %d times, want 4", n)
 	}
 }

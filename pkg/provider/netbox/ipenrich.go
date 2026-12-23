@@ -1688,7 +1688,7 @@ func (p *Provider) ResolveScope(ctx context.Context, filters []provider.Filter, 
 	ctx, _ = p.client.pinBranch(ctx)
 	fields, limit = normalizeIPEnrichArgs(fields, limit)
 
-	if err := p.checkScopeFilters(ctx, "ipam/ip-addresses", filters); err != nil {
+	if err := p.checkScopeFilters(ctx, "ipam/ip-addresses", "ipam.ipaddress", filters); err != nil {
 		return nil, err
 	}
 

@@ -554,21 +554,29 @@ func (p *Provider) checkCustomFieldNames(ctx context.Context, names []string) er
 // this NetBox's custom fields, judged as checkCustomFieldNames describes. ok is
 // false when every name is known or the list can't say.
 func (p *Provider) unknownCustomField(ctx context.Context, names []string) (string, bool) {
+	index, ok := p.customFieldList(ctx, names)
+	if !ok {
+		return "", false
+	}
+	if i := slices.IndexFunc(names, func(n string) bool { return !index.knows(n) }); i >= 0 {
+		return names[i], true
+	}
+	return "", false
+}
+
+// customFieldList is the custom-field list to judge names (each cf_<name>)
+// against, reread first when one is missing from it, as checkCustomFieldNames
+// describes; ok is false when the list isn't complete and so can't say a name
+// is missing.
+func (p *Provider) customFieldList(ctx context.Context, names []string) (customFieldIndex, bool) {
 	ctx, cancel := context.WithTimeout(ctx, p.customFieldsWait())
 	defer cancel()
 	index := p.customFieldTypes(ctx)
-	// Reads index when called, so after a reread it asks the new list.
 	missing := func(n string) bool { return !index.knows(n) }
 	if index.complete() && time.Since(index.fetchedAt) >= customFieldsRetryTTL && slices.ContainsFunc(names, missing) {
 		index = p.refreshCustomFieldTypes(ctx, index)
 	}
-	if !index.complete() {
-		return "", false
-	}
-	if i := slices.IndexFunc(names, missing); i >= 0 {
-		return names[i], true
-	}
-	return "", false
+	return index, index.complete()
 }
 
 // checkSchemaFields refuses a name no object type in the cached schema has. The

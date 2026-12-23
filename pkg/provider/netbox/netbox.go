@@ -457,6 +457,9 @@ func (p *Provider) urlMap(ctx context.Context, rawURL string) (map[string]string
 func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provider.Result, error) {
 	// One branch for every request and cache key this call makes (pinBranch).
 	ctx, branch := p.client.pinBranch(ctx)
+	// One schema budget for every schema wait this call makes: the nested
+	// columns' (schemaProperties) and the filter check's.
+	ctx = p.withSchemaBudget(ctx)
 	if spec.ObjectType == "" {
 		return nil, fmt.Errorf("objectType is required")
 	}

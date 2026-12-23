@@ -758,6 +758,25 @@ func TestResolveScope_NegationBesideACaseBlindFilter(t *testing.T) {
 	}
 }
 
+// A query waits on a cold schema once: a column spelt like a nested one
+// (schemaProperties) and the filter check draw on one budget, so the check
+// doesn't wait again on the schema read the column already waited for.
+func TestQuery_WaitsOnAColdSchemaOnce(t *testing.T) {
+	p, _ := scopeFake{schemaDelay: 3 * time.Second}.start(t)
+	p.namesWaitOverride = 300 * time.Millisecond
+	began := time.Now()
+	_, err := p.Query(context.Background(), provider.QuerySpec{
+		ObjectType: "dcim/devices", Fields: []string{"name", "tenant__name"},
+		Filters: []provider.Filter{{Field: "status", Value: "active"}},
+	})
+	if err != nil {
+		t.Fatalf("err = %v, want the listing to run", err)
+	}
+	if took := time.Since(began); took > time.Second {
+		t.Errorf("the query took %v, want one wait for the schema", took)
+	}
+}
+
 // When the schema expires, the expired one still says what the endpoint
 // declares while it is read again, without waiting for that, or after that
 // read failed: a filter NetBox ignores is still refused, and one it declares

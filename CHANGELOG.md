@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- **A NetBox scope refuses a filter NetBox doesn't know.** NetBox ignores one
-  and returns every address, so a misspelled filter in an alert rule widened the
-  scope to the whole address table. The query now fails, naming the filter.
+- **A query refuses a filter NetBox doesn't know.** NetBox ignores one and
+  returns every row, so a misspelled filter widened a panel, a variable, a count
+  alert, a topology or an IP-enrichment scope to the whole table. The query now
+  fails, naming the filter.
 
 ## 1.2.0 (2026-12-21)
 

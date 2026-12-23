@@ -480,7 +480,7 @@ func TestQueryError_TooManyIDs(t *testing.T) {
 // query is the reader's to fix, so it is a 400.
 func TestQueryError_UnknownFilter(t *testing.T) {
 	err := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindUnknownFilter, Filter: "tenant__empty", ObjectType: "ipam/ip-addresses"}}
-	want := `NetBox has no filter "tenant__empty" on ipam/ip-addresses. It would ignore it, and the scope would take in addresses the filter was meant to leave out. Check the field name and operator.`
+	want := `NetBox has no filter "tenant__empty" on ipam/ip-addresses. It would ignore it and return the rows the filter was meant to leave out. Check the field name and operator.`
 	if got := queryErrorMessage(err, false); got != want {
 		t.Errorf("message = %q, want %q", got, want)
 	}

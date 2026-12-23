@@ -12,20 +12,34 @@ import (
 	"github.com/netboxlabs/netboxlabs-grafana-datasource/pkg/provider"
 )
 
-// checkScopeFilters refuses a filter NetBox would ignore on a scope listing of
+// checkScopeFilters is checkFilters for an IP-enrichment scope, which also
+// refuses a parameter that pages or shapes the response (responseParam).
+// NetBox takes one, but it narrows nothing, and the scope's own listing sets
+// those. It is refused before anything is asked.
+func (p *Provider) checkScopeFilters(ctx context.Context, objectType string, filters []provider.Filter) error {
+	for _, f := range filters {
+		if key, _, ok := filterParam(f); ok && responseParam(key) {
+			return &unknownFilterError{objectType: objectType, param: key}
+		}
+	}
+	return p.checkFilters(ctx, objectType, filters)
+}
+
+// checkFilters refuses a filter NetBox would ignore on a listing of
 // objectType.
 //
 // NetBox answers a query parameter it doesn't know with 200 and every row (see
 // deviceScopeParam), so a misspelled field, or an operator the field doesn't
-// take (tenant__empty), doesn't fail a scope: it widens it, to the whole
-// address table, or to all of a prefix where the typo meant a tenant within
-// it, and a rule joins against that without a word. FiltersNarrow can't see
-// it: it only asks that something be sent.
+// take (tenant__empty), doesn't fail a query: it widens it. A panel or a
+// variable lists the whole table, a count alert counts all of it, a topology
+// takes in every device and a scope every address, and nothing says so.
+// FiltersNarrow can't see it: it only asks that something be sent.
 //
 // Each filter is judged as the parameter it is sent as (filterParam):
 //
-//   - One that pages or shapes the response (nonFilterParams, startParam) is
-//     refused outright. NetBox takes it, but it narrows nothing.
+//   - One that pages or shapes the response (responseParam) isn't judged.
+//     NetBox applies it, and Query yields its own to a caller's fields or
+//     exclude.
 //   - One the endpoint declares in the schema (parseFilterSchema) is sent: it
 //     is NetBox's own list of what it filters on, lookups the editor doesn't
 //     offer included.
@@ -46,7 +60,7 @@ import (
 // cache, so the next evaluation is judged by it; one that fails holds the
 // check off it for schemaRetryTTL rather than being asked for again on every
 // evaluation (schemaFailedRecently).
-func (p *Provider) checkScopeFilters(ctx context.Context, objectType string, filters []provider.Filter) error {
+func (p *Provider) checkFilters(ctx context.Context, objectType string, filters []provider.Filter) error {
 	type param struct {
 		key    string
 		values []string
@@ -55,11 +69,8 @@ func (p *Provider) checkScopeFilters(ctx context.Context, objectType string, fil
 	var named bool
 	for _, f := range filters {
 		key, values, ok := filterParam(f)
-		if !ok {
+		if !ok || responseParam(key) {
 			continue
-		}
-		if nonFilterParams[key] || key == startParam {
-			return &unknownFilterError{objectType: objectType, param: key}
 		}
 		params = append(params, param{key, values})
 		named = named || !strings.HasPrefix(key, cfPrefix)
@@ -78,6 +89,10 @@ func (p *Provider) checkScopeFilters(ctx context.Context, objectType string, fil
 	return nil
 }
 
+// responseParam reports whether key pages or shapes NetBox's response rather
+// than filtering it (nonFilterParams, startParam).
+func responseParam(key string) bool { return nonFilterParams[key] || key == startParam }
+
 // probeValue is a filter value no NetBox row holds (positiveIgnored).
 const probeValue = "gfds-probe-7c1e9a"
 
@@ -91,7 +106,7 @@ var negatedLookups = map[string]string{"n": "", "nic": "ic", "nie": "ie", "nisw"
 //
 // Only answers that settle it refuse anything. A failed request or a context
 // that ends can't say, and the filter is sent; so is one the rows as they
-// stand can't tell from one NetBox applies (no addresses at all, a negation
+// stand can't tell from one NetBox applies (no rows at all, a negation
 // whose value none holds), since it narrows nothing NetBox would have
 // narrowed, and the next evaluation asks again. A settled answer is kept for
 // cacheTTL per branch (a negation's per value too), so a rule refused on every
@@ -242,7 +257,7 @@ func positiveParam(key string) (positive string, negated bool) {
 }
 
 // unknownFilterError is a filter NetBox ignores on the object type, refused
-// before it was sent (checkScopeFilters).
+// before it was sent (checkFilters).
 type unknownFilterError struct{ objectType, param string }
 
 func (e *unknownFilterError) Error() string {

@@ -134,7 +134,7 @@ func parseFilterFields(schema []byte) (map[string][]provider.FilterField, error)
 // fields can't say: a lookup outside operatorOrder (tag__any) is dropped from
 // them, and so is an __empty that isn't a BooleanFilter. A filter checked
 // against the fields would refuse the first; checked against the parameters
-// it is judged as NetBox judges it (checkScopeFilters).
+// it is judged as NetBox judges it (checkFilters).
 func parseFilterSchema(schema []byte) (map[string][]provider.FilterField, map[string]map[string]bool, error) {
 	var doc openAPIDoc
 	if err := json.Unmarshal(schema, &doc); err != nil {

@@ -90,6 +90,11 @@ func (p *Provider) Topology(ctx context.Context, spec provider.TopologySpec) (*p
 		limit = MaxLimit
 	}
 
+	// A device filter NetBox would ignore is refused (checkFilters): the
+	// topology would take in every device.
+	if err := p.checkFilters(ctx, "dcim/devices", spec.Filters); err != nil {
+		return nil, err
+	}
 	devRows, total, err := p.fetchRows(ctx, "dcim/devices", buildFilterValues(spec.Filters), limit)
 	if err != nil {
 		return nil, err

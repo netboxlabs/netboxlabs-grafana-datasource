@@ -926,7 +926,7 @@ func queryErrorMessage(err error, viaProxy bool) string {
 			return fmt.Sprintf("This query filters on %s ids, more than the %s one query reads. Filter on fewer ids, or on another field.",
 				thousands(u.IDs), thousands(u.MaxIDs))
 		case provider.ErrorKindUnknownFilter:
-			return fmt.Sprintf("NetBox has no filter %q on %s. It would ignore it, and the scope would take in addresses the filter was meant to leave out. Check the field name and operator.",
+			return fmt.Sprintf("NetBox has no filter %q on %s. It would ignore it and return the rows the filter was meant to leave out. Check the field name and operator.",
 				boundDetail(u.Filter), boundDetail(u.ObjectType))
 		case provider.ErrorKindAnnotation:
 			return annotationErrorMessage(u)

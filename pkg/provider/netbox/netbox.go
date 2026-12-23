@@ -538,6 +538,13 @@ func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provide
 	if n := len(q[idParam]); n > maxFilterIDs {
 		return nil, &tooManyIDsError{ids: n}
 	}
+	// A filter NetBox would ignore is refused before anything is fetched
+	// (checkFilters): NetBox would answer every row, and a count or a table
+	// would say nothing of it. Asked after the refusals above, which need no
+	// request.
+	if err := p.checkFilters(ctx, spec.ObjectType, spec.Filters); err != nil {
+		return nil, err
+	}
 	batched := idBatchingNeeded(q, orderingReserve(spec.Ordering)+len(",id"))
 	// A batched read checks every row's id (batchHonoursIDs), so our
 	// projection asks for it whatever the selection; it isn't a column unless

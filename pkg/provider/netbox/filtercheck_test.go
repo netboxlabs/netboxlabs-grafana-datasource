@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,18 +14,45 @@ import (
 	"github.com/netboxlabs/netboxlabs-grafana-datasource/pkg/provider"
 )
 
-// scopeFilterSchema is the slice of NetBox's /api/schema/ the scope check
+// scopeFilterSchema is the slice of NetBox's /api/schema/ the filter check
 // reads: the query parameters ipam/ip-addresses declares, as NetBox 4.7.7
 // lists them for these fields. tenant takes only __n, so tenant__empty is a
 // parameter NetBox doesn't know; tag__any is one the editor doesn't offer.
+// dcim/devices declares the same, so the fake serves it as well.
 var scopeFilterSchema = func() string {
 	var params []string
 	for _, n := range []string{"limit", "offset", "parent", "tenant", "tenant__n", "status", "status__n", "status__ic", "tag", "tag__n", "tag__any", "mask_length", "mask_length__gte", "q"} {
 		params = append(params, fmt.Sprintf(`{"name":%q,"in":"query","schema":{"type":"string"}}`, n))
 	}
 	params = append(params, `{"name":"status__empty","in":"query","schema":{"type":"boolean"}}`)
-	return `{"paths":{"/api/ipam/ip-addresses/":{"get":{"parameters":[` + strings.Join(params, ",") + `]}}}}`
+	get := `{"get":{"parameters":[` + strings.Join(params, ",") + `]}}`
+	return `{"paths":{"/api/ipam/ip-addresses/":` + get + `,"/api/dcim/devices/":` + get + `}}`
 }()
+
+// declareFilters seeds p's schema with params as query parameters objectType
+// declares, as NetBox's /api/schema/ lists them, so checkFilters sends them
+// without asking. It is for a fake whose listing ignores its parameters, in a
+// test about something else: the check would refuse every filter there.
+func declareFilters(p *Provider, objectType string, params ...string) *Provider {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.schemaByBranch == nil {
+		p.schemaByBranch = map[string]schemaCacheEntry{}
+	}
+	e := p.schemaByBranch[""]
+	if e.params == nil {
+		e.params = map[string]map[string]bool{}
+	}
+	if e.params[objectType] == nil {
+		e.params[objectType] = map[string]bool{}
+	}
+	for _, k := range params {
+		e.params[objectType][k] = true
+	}
+	e.expiry = time.Now().Add(time.Hour)
+	p.schemaByBranch[""] = e
+	return p
+}
 
 // fakeFilter is how the fake NetBox answers one filter over its five
 // addresses, two of which hold "acme" (or 3) wherever a value is matched.
@@ -120,10 +148,10 @@ var fakeNetBoxFilters = map[string]fakeFilter{
 	"cf_site_code": ignoredFilter, "cf_muted": ignoredFilter, "cf_blob": ignoredFilter,
 }
 
-// scopeFake is a NetBox for the scope check: the schema (schemaStatus other
-// than 200 refuses it) and the address listing, whose filters are filters
-// (fakeNetBoxFilters when nil), over five addresses or, while empty holds
-// true, none. The check's own requests ask for brief rows; probeStatus other than
+// scopeFake is a NetBox for the filter check: the schema (schemaStatus other
+// than 200 refuses it) and the address and device listings, whose filters are
+// filters (fakeNetBoxFilters when nil), over five rows or, while empty holds
+// true, none. A listing that isn't the check's answers no rows. The check's own requests ask for brief rows; probeStatus other than
 // 200 refuses them, and drift adds a row to each answer that is every row, as
 // if addresses were being created meanwhile.
 type scopeFake struct {
@@ -134,9 +162,12 @@ type scopeFake struct {
 	drift                     bool
 }
 
-// scopeFakeCounts is what a scopeFake counts: scope listings, schema reads and
-// the check's own requests.
-type scopeFakeCounts struct{ listings, schemaReads, probes atomic.Int32 }
+// scopeFakeCounts is what a scopeFake counts: listings, schema reads and the
+// check's own requests. sent is the query of the last listing.
+type scopeFakeCounts struct {
+	listings, schemaReads, probes atomic.Int32
+	sent                          atomic.Value
+}
 
 func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 	t.Helper()
@@ -162,10 +193,11 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 		}
 		_, _ = w.Write([]byte(f.schema))
 	})
-	mux.HandleFunc("/api/ipam/ip-addresses/", func(w http.ResponseWriter, r *http.Request) {
+	listing := func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if !q.Has("brief") {
 			c.listings.Add(1)
+			c.sent.Store(q)
 			_, _ = w.Write([]byte(`{"count":0,"next":null,"results":[]}`))
 			return
 		}
@@ -190,7 +222,9 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 			count += int(n)
 		}
 		_, _ = fmt.Fprintf(w, `{"count":%d,"next":null,"results":[]}`, count)
-	})
+	}
+	mux.HandleFunc("/api/ipam/ip-addresses/", listing)
+	mux.HandleFunc("/api/dcim/devices/", listing)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
@@ -515,5 +549,99 @@ func TestPositiveParam(t *testing.T) {
 		if pos, neg := positiveParam(tc.key); pos != tc.positive || neg != tc.negated {
 			t.Errorf("positiveParam(%q) = %q, %v, want %q, %v", tc.key, pos, neg, tc.positive, tc.negated)
 		}
+	}
+}
+
+// listingRun is one way a filter reaches a device listing: a table query, a
+// count query or a topology.
+type listingRun struct {
+	name string
+	run  func(p *Provider, filters []provider.Filter) error
+}
+
+var deviceListingRuns = []listingRun{
+	{"table", func(p *Provider, filters []provider.Filter) error {
+		_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: filters})
+		return err
+	}},
+	{"count", func(p *Provider, filters []provider.Filter) error {
+		_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: filters, CountOnly: true})
+		return err
+	}},
+	{"topology", func(p *Provider, filters []provider.Filter) error {
+		_, err := p.Topology(context.Background(), provider.TopologySpec{Filters: filters})
+		return err
+	}},
+}
+
+// A query or a topology refuses a filter NetBox would ignore as a scope does,
+// before anything is listed: a panel, a variable or a count alert would take
+// in every row, and a topology every device.
+func TestQueryAndTopology_RefuseAFilterNetBoxWouldIgnore(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		filters []provider.Filter
+		param   string
+	}{
+		{"misspelled field", []provider.Filter{{Field: "tennant", Value: "acme"}}, "tennant"},
+		{"operator the field doesn't take", []provider.Filter{{Field: "tenant", Operator: "empty"}}, "tenant__empty"},
+		{"misspelled custom field", []provider.Filter{{Field: "cf_owner_reff", Value: "x"}}, "cf_owner_reff"},
+		{"negation of a misspelled field", []provider.Filter{{Field: "tennant", Operator: "n", Value: "acme"}}, "tennant__n"},
+	} {
+		for _, r := range deviceListingRuns {
+			t.Run(tc.name+"/"+r.name, func(t *testing.T) {
+				p, c := scopeFake{}.start(t)
+				err := r.run(p, tc.filters)
+				u := provider.Classify(err)
+				if u == nil || u.Kind != provider.ErrorKindUnknownFilter {
+					t.Fatalf("err = %v, want an unknown-filter refusal", err)
+				}
+				if u.Filter != tc.param || u.ObjectType != "dcim/devices" {
+					t.Errorf("refused %q on %q, want %q on dcim/devices", u.Filter, u.ObjectType, tc.param)
+				}
+				if n := c.listings.Load(); n != 0 {
+					t.Errorf("the listing ran %d times, want none", n)
+				}
+			})
+		}
+	}
+}
+
+// A query or a topology sends a filter NetBox applies, whether the schema
+// declares it or NetBox answers for it, as it is.
+func TestQueryAndTopology_SendFiltersNetBoxApplies(t *testing.T) {
+	filters := []provider.Filter{{Field: "tenant", Value: "acme"}, {Field: "cf_owner_ref", Value: "x"}}
+	for _, r := range deviceListingRuns {
+		t.Run(r.name, func(t *testing.T) {
+			p, c := scopeFake{}.start(t)
+			if err := r.run(p, filters); err != nil {
+				t.Fatalf("err = %v, want the listing to run", err)
+			}
+			if n := c.listings.Load(); n != 1 {
+				t.Fatalf("the listing ran %d times, want once", n)
+			}
+			sent, _ := c.sent.Load().(url.Values)
+			if sent.Get("tenant") != "acme" || sent.Get("cf_owner_ref") != "x" {
+				t.Errorf("listing sent %v, want tenant=acme and cf_owner_ref=x", sent)
+			}
+		})
+	}
+}
+
+// A query doesn't judge a parameter that shapes the response, as a scope
+// refuses it: NetBox applies it, and Query yields its own exclude to a
+// caller's. So it is sent without asking NetBox, schema or not.
+func TestQuery_SendsAResponseParamUnjudged(t *testing.T) {
+	p, c := scopeFake{schemaStatus: http.StatusForbidden}.start(t)
+	_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices",
+		Filters: []provider.Filter{{Field: "exclude", Value: "config_context"}}})
+	if err != nil {
+		t.Fatalf("err = %v, want the listing to run", err)
+	}
+	if n := c.probes.Load(); n != 0 {
+		t.Errorf("NetBox was asked about it %d times, want none", n)
+	}
+	if sent, _ := c.sent.Load().(url.Values); sent.Get("exclude") != "config_context" {
+		t.Errorf("listing sent %v, want exclude=config_context", sent)
 	}
 }

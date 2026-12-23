@@ -69,8 +69,8 @@ in the scope, so it would alert on an incomplete result. Raise the row limit
   filter included, is checked by asking NetBox with a few one-row requests,
   and the answer is kept for five minutes. A _not_ filter (_not_, _not
   contains_ and so on) whose value no address holds excludes nothing, so it
-  runs as written. If NetBox's answers can't settle it, the filter runs
-  unchecked.
+  runs as written. If NetBox's answers can't settle it, or are slow to come,
+  the filter runs unchecked.
 - **Cost is per evaluation.** The scope is listed and enriched on every
   evaluation. Select only the context columns the rule uses: the device hop runs
   only when a `device_*` column other than `device_id`, or `is_primary_ip`, is selected, and

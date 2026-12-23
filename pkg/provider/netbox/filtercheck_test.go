@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -162,6 +163,7 @@ type scopeFake struct {
 	filters                   map[string]fakeFilter
 	empty                     *atomic.Bool
 	drift                     bool
+	probeDelay                time.Duration // before answering each of the check's requests
 }
 
 // scopeFakeCounts is what a scopeFake counts: listings, schema reads, the
@@ -204,6 +206,7 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 			_, _ = w.Write([]byte(`{"count":0,"next":null,"results":[]}`))
 			return
 		}
+		time.Sleep(f.probeDelay)
 		n := c.probes.Add(1)
 		if s := status(f.probeStatus); s != http.StatusOK {
 			w.WriteHeader(s)
@@ -464,32 +467,42 @@ func TestResolveScope_RowsAddedMeanwhileDontRefuseANegation(t *testing.T) {
 	}
 }
 
-// Every filter one query asks NetBox about shares one count of every row.
-func TestQuery_CountsEveryRowOnce(t *testing.T) {
+// A filter NetBox applies answers a value no row holds with no rows, which
+// settles it once rows are known to exist. That is kept, so the whole table
+// is counted once for every filter asked about meanwhile.
+func TestQuery_CountsEveryRowOnceForAWhile(t *testing.T) {
 	p, c := scopeFake{}.start(t)
-	_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: []provider.Filter{
-		{Field: "cf_owner_ref", Value: "acme"}, {Field: "cf_hidden", Value: "acme"}, {Field: "cf_owner_", Value: "acme"},
-	}})
-	if err != nil {
-		t.Fatalf("err = %v, want the listing to run", err)
+	for _, filters := range [][]provider.Filter{
+		{{Field: "cf_owner_ref", Value: "acme"}},
+		{{Field: "cf_hidden", Value: "acme"}, {Field: "cf_owner_", Value: "acme"}},
+	} {
+		if _, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: filters}); err != nil {
+			t.Fatalf("err = %v, want the listing to run", err)
+		}
 	}
 	if n := c.wholes.Load(); n != 1 {
 		t.Errorf("every row was counted %d times, want once", n)
 	}
 }
 
-// A boolean filter NetBox applies splits the rows between true and false, so
-// rows added between the requests can put both answers over half. It is
-// refused only when the two add up to more than every row and a half, as an
-// ignored filter's do, each being every row.
-func TestPositiveIgnored_BooleanSplitWhileRowsAreAdded(t *testing.T) {
+// A boolean filter splits the rows between true and false. It is refused
+// only when both answer every row or more, as an ignored filter's do while
+// rows are added. Both over half but under every row is a boolean NetBox
+// applies (rows added on both sides, or a false that keeps every row), or
+// one it ignores as rows go, so it isn't settled: it is sent, and asked
+// again.
+func TestPositiveIgnored_BooleanAnswers(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		answers map[string]int // by the value of flag; "" is every row
-		ignored bool
+		name             string
+		answers          map[string]int // by the value of flag; "" is every row
+		ignored, settled bool
 	}{
-		{"applied, rows added to both sides", map[string]int{"": 100, probeValue: 100, "true": 51, "false": 51}, false},
-		{"ignored, rows added", map[string]int{"": 100, probeValue: 100, "true": 101, "false": 102}, true},
+		{"applied, a clear split", map[string]int{"": 100, probeValue: 100, "true": 30, "false": 70}, false, true},
+		{"applied, rows added to both sides", map[string]int{"": 100, probeValue: 100, "true": 51, "false": 51}, false, false},
+		{"applied, false keeps every row", map[string]int{"": 100, probeValue: 100, "true": 80, "false": 100}, false, false},
+		{"ignored", map[string]int{"": 100, probeValue: 100, "true": 100, "false": 100}, true, true},
+		{"ignored, rows added", map[string]int{"": 100, probeValue: 100, "true": 101, "false": 102}, true, true},
+		{"ignored, rows removed", map[string]int{"": 100, probeValue: 100, "true": 99, "false": 100}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -497,11 +510,54 @@ func TestPositiveIgnored_BooleanSplitWhileRowsAreAdded(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
-			ignored, settled := p.positiveIgnored(context.Background(), "dcim/devices", "flag", &rowCount{})
-			if ignored != tc.ignored || !settled {
-				t.Errorf("ignored, settled = %v, %v, want %v, true", ignored, settled, tc.ignored)
+			ignored, settled := p.positiveIgnored(context.Background(), "dcim/devices", "flag")
+			if ignored != tc.ignored || settled != tc.settled {
+				t.Errorf("ignored, settled = %v, %v, want %v, %v", ignored, settled, tc.ignored, tc.settled)
 			}
 		})
+	}
+}
+
+// Queries asking NetBox the same question together share one set of
+// requests.
+func TestQuery_AsksOnceForQueriesTogether(t *testing.T) {
+	p, c := scopeFake{probeDelay: 50 * time.Millisecond}.start(t)
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Go(func() {
+			_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices",
+				Filters: []provider.Filter{{Field: "tennant", Value: "acme"}}})
+			if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUnknownFilter {
+				t.Errorf("err = %v, want an unknown-filter refusal", err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := c.probes.Load(); n != 4 {
+		t.Errorf("NetBox was asked %d times, want 4: three values and the count of every row, once", n)
+	}
+}
+
+// A NetBox too slow to answer within namesWait doesn't hold the query: the
+// filter is sent unchecked. The question carries on, and the next query
+// takes its answer.
+func TestQuery_SlowNetBoxDoesntHoldTheQuery(t *testing.T) {
+	p, c := scopeFake{probeDelay: 100 * time.Millisecond}.start(t)
+	p.namesWaitOverride = 20 * time.Millisecond
+	filters := []provider.Filter{{Field: "tennant", Value: "acme"}}
+	if _, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: filters}); err != nil {
+		t.Fatalf("err = %v, want the listing to run unchecked", err)
+	}
+	if n := c.listings.Load(); n != 1 {
+		t.Fatalf("the listing ran %d times, want once", n)
+	}
+	p.namesWaitOverride = 10 * time.Second
+	_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: filters})
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUnknownFilter {
+		t.Fatalf("err = %v, want the first query's question to refuse it", err)
+	}
+	if n := c.probes.Load(); n != 4 {
+		t.Errorf("NetBox was asked %d times, want 4: the first query's question, once", n)
 	}
 }
 

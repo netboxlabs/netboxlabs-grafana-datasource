@@ -111,11 +111,17 @@ type Provider struct {
 	// panels opening together on a cold cache wait for one download.
 	schemaFlightByBranch map[string]*schemaFlight
 	// schemaFailedUntil is, per branch, when the last failed schema read
-	// stops holding off the scope filter check (schemaRetryTTL).
+	// stops holding off the filter check (schemaRetryTTL).
 	schemaFailedUntil map[string]time.Time
-	// ignoredParams is netBoxIgnores' settled answers, by branch, object type
+	// ignoredParams is askIgnored's settled answers, by branch, object type
 	// and parameter.
 	ignoredParams map[string]ignoredParam
+	// filterFlights is the askIgnored question in progress for each of those,
+	// so queries asking together wait for one set of requests.
+	filterFlights map[string]*filterFlight
+	// rowsSeenUntil is, by branch and object type, until when a count of
+	// every row found some (rowsExist).
+	rowsSeenUntil map[string]time.Time
 
 	// customFieldsByBranch caches the custom-field type index (see
 	// customFieldTypes) keyed the same way, for the same reason: a branch can

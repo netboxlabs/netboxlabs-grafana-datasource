@@ -189,7 +189,7 @@ datasources:
 > operator typed by hand, fails the query and names the filter, instead of returning every
 > row. Filters the schema lists are sent as they are. Any other, every `cf_` filter
 > included, is checked with a few one-row requests to NetBox, and the answer is kept for
-> five minutes.
+> five minutes. While NetBox is slow to answer, the filter runs unchecked.
 
 > Filter rows stack with **AND**, but NetBox combines _repeated_ parameters with **OR**, so
 > two rows that resolve to the same NetBox parameter (two `name contains` rows, say) are

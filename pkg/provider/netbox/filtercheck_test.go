@@ -186,14 +186,15 @@ type scopeFake struct {
 	schemaDelay               time.Duration // before answering a schema read
 	refetchDelay              time.Duration // before answering a schema read after the first
 	refetchStatus             int           // other than 0, refuses a schema read after the first
+	cursor                    bool          // the provider pages by cursor: a probe with start isn't counted
 }
 
 // scopeFakeCounts is what a scopeFake counts: listings, schema reads, the
-// check's own requests, and those of them that count every row. sent is the
-// query of the last listing.
+// check's own requests, those of them NetBox counts, and those that count
+// every row. sent is the query of the last listing.
 type scopeFakeCounts struct {
-	listings, schemaReads, probes, wholes atomic.Int32
-	sent                                  atomic.Value
+	listings, schemaReads, probes, counted, wholes atomic.Int32
+	sent                                           atomic.Value
 }
 
 func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
@@ -244,19 +245,24 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 		// Filters stack with AND, as NetBox's do.
 		rows, others, filtered := fakeRows, true, false
 		for k, vs := range q {
-			if k == "limit" || k == "offset" || k == "brief" {
+			if k == "limit" || k == "offset" || k == "brief" || k == startParam {
 				continue
 			}
 			filtered = true
 			r, o, code := f.filters[k].rows(vs[0])
 			if code != http.StatusOK {
 				w.WriteHeader(code)
+				_, _ = fmt.Fprintf(w, `{%q:["Select a valid choice."]}`, k)
 				return
 			}
 			rows, others = rows&r, others && o
 		}
-		if !filtered {
-			c.wholes.Add(1)
+		cursor := q.Has(startParam)
+		if !cursor {
+			c.counted.Add(1)
+			if !filtered {
+				c.wholes.Add(1)
+			}
 		}
 		count := bits.OnesCount8(rows)
 		switch {
@@ -265,13 +271,22 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 		case f.drift && others:
 			count += 2 * int(n)
 		}
+		if cursor {
+			// No count, and the first row if any: NetBox pages by cursor.
+			results := ""
+			if count > 0 {
+				results = `{"id":1}`
+			}
+			_, _ = fmt.Fprintf(w, `{"next":null,"results":[%s]}`, results)
+			return
+		}
 		_, _ = fmt.Fprintf(w, `{"count":%d,"next":null,"results":[]}`, count)
 	}
 	mux.HandleFunc("/api/ipam/ip-addresses/", listing)
 	mux.HandleFunc("/api/dcim/devices/", listing)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
+	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second}, WithCursorPaging(f.cursor))
 	p.namesWaitOverride = 2 * time.Second
 	return p, &c
 }
@@ -301,10 +316,6 @@ func TestResolveScope_RefusesAFilterNetBoxWouldIgnore(t *testing.T) {
 		{"negation on a multiobject custom field", []provider.Filter{{Field: "cf_peers", Operator: "n", Value: "3"}}, "cf_peers__n"},
 		{"negation of a misspelled field", []provider.Filter{{Field: "tennant", Operator: "n", Value: "acme"}}, "tennant__n"},
 		{"negation of a misspelled custom field", []provider.Filter{{Field: "cf_owner_reff", Operator: "nic", Value: "acme"}}, "cf_owner_reff__nic"},
-		{"ordering", []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}, {Field: "ordering", Value: "address"}}, "ordering"},
-		{"limit", []provider.Filter{{Field: "limit", Value: "5"}}, "limit"},
-		{"brief", []provider.Filter{{Field: "brief", Value: "true"}}, "brief"},
-		{"cursor start", []provider.Filter{{Field: "start", Value: "0"}}, "start"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, c := scopeFake{}.start(t)
@@ -443,12 +454,40 @@ func TestResolveScope_AsksNetBoxWithoutASchema(t *testing.T) {
 	}
 }
 
-// A parameter that pages or shapes the response is never a filter, so it is
-// refused even when the schema can't be read, and without asking NetBox.
+// A parameter that pages or shapes the response is never a filter, so a
+// scope refuses it as one, before anything else is judged: NetBox applies
+// it, but it leaves no address out.
+func TestResolveScope_RefusesAParameterThatIsntAFilter(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		filters []provider.Filter
+		param   string
+	}{
+		{"ordering", []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}, {Field: "ordering", Value: "address"}}, "ordering"},
+		{"limit", []provider.Filter{{Field: "limit", Value: "5"}}, "limit"},
+		{"brief", []provider.Filter{{Field: "brief", Value: "true"}}, "brief"},
+		{"cursor start", []provider.Filter{{Field: "start", Value: "0"}}, "start"},
+		{"after a misspelled field", []provider.Filter{{Field: "tennant", Value: "acme"}, {Field: "limit", Value: "5"}}, "limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, c := scopeFake{}.start(t)
+			_, err := p.ResolveScope(context.Background(), tc.filters, []string{"ip"}, 10)
+			u := provider.Classify(err)
+			if u == nil || u.Kind != provider.ErrorKindNotAFilter || u.Filter != tc.param || u.ObjectType != "ipam/ip-addresses" {
+				t.Fatalf("err = %v, want %q refused as not a filter", err, tc.param)
+			}
+			if n := c.listings.Load() + c.probes.Load(); n != 0 {
+				t.Errorf("NetBox was asked %d times", n)
+			}
+		})
+	}
+}
+
+// It is refused even when the schema can't be read, and without asking NetBox.
 func TestResolveScope_RefusesAResponseParamWithoutASchema(t *testing.T) {
 	p, c := scopeFake{schemaStatus: http.StatusForbidden}.start(t)
 	_, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "ordering", Value: "address"}}, []string{"ip"}, 10)
-	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUnknownFilter || u.Filter != "ordering" {
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindNotAFilter || u.Filter != "ordering" {
 		t.Fatalf("err = %v, want ordering refused", err)
 	}
 	if n := c.listings.Load() + c.probes.Load(); n != 0 {
@@ -627,9 +666,10 @@ func TestResolveScope_NegationBesideACaseBlindFilter(t *testing.T) {
 	}
 }
 
-// When the schema expires and reading it again outlasts the wait, or fails,
-// the expired one still says what the endpoint declares: a filter NetBox
-// ignores is still refused, and one it declares is still sent without asking.
+// When the schema expires, the expired one still says what the endpoint
+// declares while it is read again, without waiting for that, or after that
+// read failed: a filter NetBox ignores is still refused, and one it declares
+// is still sent without asking.
 func TestQuery_SchemaReadAgainStillJudges(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -652,8 +692,9 @@ func TestQuery_SchemaReadAgainStillJudges(t *testing.T) {
 			e.expiry = time.Now().Add(-time.Second)
 			p.schemaByBranch[""] = e
 			p.mu.Unlock()
-			p.namesWaitOverride = 100 * time.Millisecond
+			p.namesWaitOverride = 5 * time.Second
 			asked := c.probes.Load()
+			began := time.Now()
 			if u := provider.Classify(query(provider.Filter{Field: "tennant", Value: "acme"})); u == nil || u.Filter != "tennant" {
 				t.Errorf("tennant wasn't refused while the schema is read again")
 			}
@@ -665,7 +706,55 @@ func TestQuery_SchemaReadAgainStillJudges(t *testing.T) {
 			if n := c.probes.Load() - asked; n != 0 {
 				t.Errorf("NetBox was asked %d times while the schema was read again, want none", n)
 			}
+			if took := time.Since(began); took > 400*time.Millisecond {
+				t.Errorf("the queries took %v, want no wait for the schema read", took)
+			}
 		})
+	}
+}
+
+// A 400 is NetBox reading the filter only when it names the filter. One that
+// names another parameter (brief, say) says nothing of it, so it isn't taken
+// as NetBox applying it, and the filter is sent.
+func TestPositiveVerdict_A400NamingAnotherParameter(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want verdict
+	}{
+		{`{"flag":["Select a valid choice."]}`, verdictApplied},
+		{`{"brief":["Not a valid boolean."]}`, verdictUnknown},
+		{`<html>Bad Request</html>`, verdictUnknown},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
+		if got := p.positiveVerdict(context.Background(), "dcim/devices", "flag"); got != tc.want {
+			t.Errorf("400 %s: verdict = %d, want %d", tc.body, got, tc.want)
+		}
+		srv.Close()
+	}
+}
+
+// With cursor paging on, NetBox isn't asked to count what only needs an
+// answer of whether anything matches: a filter NetBox applies, and the rows
+// that exist, are settled without a count. One it ignores is still refused,
+// counted.
+func TestQuery_CursorPagingProbesWithoutCounting(t *testing.T) {
+	p, c := scopeFake{cursor: true}.start(t)
+	_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: []provider.Filter{
+		{Field: "cf_owner_ref", Value: "acme"}, {Field: "cf_rack_u", Operator: "n", Value: "3"}, {Field: "cf_color", Operator: "nisw", Value: "acme"},
+	}})
+	if err != nil {
+		t.Fatalf("err = %v, want the listing to run", err)
+	}
+	if n := c.counted.Load(); n != 0 {
+		t.Errorf("NetBox counted %d of the check's requests, want none", n)
+	}
+	_, err = p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: []provider.Filter{{Field: "tennant", Value: "acme"}}})
+	if u := provider.Classify(err); u == nil || u.Filter != "tennant" {
+		t.Errorf("err = %v, want tennant refused", err)
 	}
 }
 

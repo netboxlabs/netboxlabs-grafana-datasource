@@ -55,6 +55,10 @@ const (
 	// filter would widen the answer rather than fail it: NetBox answers a query
 	// parameter it doesn't know with every row.
 	ErrorKindUnknownFilter ErrorKind = "unknown-filter"
+	// ErrorKindNotAFilter is a parameter that pages or shapes the upstream's
+	// answer (ordering, limit, brief) given as a filter where only a filter
+	// will do (Filter, ObjectType): it narrows nothing.
+	ErrorKindNotAFilter ErrorKind = "not-a-filter"
 	// ErrorKindUpstream is any other identified upstream refusal. Status carries
 	// the code; there is nothing more specific to say.
 	ErrorKindUpstream ErrorKind = "upstream"
@@ -145,11 +149,13 @@ type UpstreamError struct {
 	// Status is the upstream HTTP status when there was one, 0 otherwise.
 	Status int
 	// ObjectType is set for ErrorKindUnknownObjectType, the type the user asked
-	// for, and for ErrorKindUnknownFilter, the type the filter is on. Providers
+	// for, and for ErrorKindUnknownFilter and ErrorKindNotAFilter, the type the
+	// filter is on. Providers
 	// must bound it — it is free text from the query editor and lands in a
 	// toast.
 	ObjectType string
-	// Filter is set only for ErrorKindUnknownFilter: the query parameter as it
+	// Filter is set only for ErrorKindUnknownFilter and ErrorKindNotAFilter:
+	// the query parameter as it
 	// would have been sent (field, with __<operator> when there is one). It is
 	// free text from the query editor, so the plugin layer bounds it.
 	Filter string

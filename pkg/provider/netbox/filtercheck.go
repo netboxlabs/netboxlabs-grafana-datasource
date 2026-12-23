@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,7 +22,7 @@ import (
 func (p *Provider) checkScopeFilters(ctx context.Context, objectType string, filters []provider.Filter) error {
 	for _, f := range filters {
 		if key, _, ok := filterParam(f); ok && responseParam(key) {
-			return &unknownFilterError{objectType: objectType, param: key}
+			return &unknownFilterError{objectType: objectType, param: key, notAFilter: true}
 		}
 	}
 	return p.checkFilters(ctx, objectType, filters)
@@ -59,14 +60,14 @@ func (p *Provider) checkScopeFilters(ctx context.Context, objectType string, fil
 // rule that may be right. Every question is put at once, a cf_ one before
 // the schema is waited on, and each runs apart from the call (askIgnored): one
 // not answered in time is sent unchecked, and its answer is kept for the next
-// call. A schema that can't be read now but was before, as it is read again
-// past its expiry or after that failed, still says what the endpoint
-// declares (lastSchemaParams). One never read yet and still being read when
-// the wait ends sends the other filters unchecked, bar an answer already
-// kept: its read carries on and fills the cache, so the next call is judged
-// by it. A schema that can't be read, or doesn't list the endpoint, leaves
-// every filter to be asked about, and one that failed holds off its own
-// reading for schemaRetryTTL (schemaFailedRecently).
+// call. A schema read before still says what the endpoint declares once it
+// has expired, while it is read again for the next call without waiting, or
+// after that read failed (cachedSchemaParams). One never read yet and still
+// being read when the wait ends sends the other filters unchecked, bar an
+// answer already kept: its read carries on and fills the cache, so the next
+// call is judged by it. A schema that can't be read, or doesn't list the
+// endpoint, leaves every filter to be asked about, and one that failed holds
+// off its own reading for schemaRetryTTL (schemaFailedRecently).
 func (p *Provider) checkFilters(ctx context.Context, objectType string, filters []provider.Filter) error {
 	deadline := time.Now().Add(p.namesWait())
 	type param struct {
@@ -90,9 +91,17 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 		params = append(params, q)
 	}
 	if named {
-		var declared map[string]bool
-		known, slow := false, false
-		if !p.schemaFailedRecently(ctx) {
+		declared, known, fresh := p.cachedSchemaParams(ctx, objectType)
+		slow := false
+		switch {
+		case fresh || p.schemaFailedRecently(ctx):
+		case known:
+			// Read it again for the next call without waiting: the expired one
+			// says what this call needs.
+			rctx, cancel := context.WithCancel(ctx)
+			cancel()
+			_, _ = p.schema(rctx)
+		default:
 			sctx, cancel := context.WithDeadline(ctx, deadline)
 			entry, err := p.budgetedSchema(sctx)
 			cancel()
@@ -102,9 +111,6 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 			case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
 				slow = true
 			}
-		}
-		if !known {
-			declared, known = p.lastSchemaParams(ctx, objectType)
 		}
 		for i, q := range params {
 			switch {
@@ -124,15 +130,15 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 	return nil
 }
 
-// lastSchemaParams is the query parameters objectType declares in the last
-// schema read on ctx's branch, expired or not; ok is false when there is
-// none. An expired schema stays until a read replaces it (runSchemaFetch).
-func (p *Provider) lastSchemaParams(ctx context.Context, objectType string) (params map[string]bool, ok bool) {
+// cachedSchemaParams is the query parameters objectType declares in the last
+// schema read on ctx's branch, and whether there is one and it hasn't
+// expired. An expired schema stays until a read replaces it (runSchemaFetch).
+func (p *Provider) cachedSchemaParams(ctx context.Context, objectType string) (params map[string]bool, known, fresh bool) {
 	_, branch := p.client.pinBranch(ctx)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	e, ok := p.schemaByBranch[branch]
-	return e.params[objectType], ok
+	e, known := p.schemaByBranch[branch]
+	return e.params[objectType], known, known && time.Now().Before(e.expiry)
 }
 
 // responseParam reports whether key pages or shapes NetBox's response rather
@@ -272,8 +278,8 @@ type ignoredParam struct {
 // a negation.
 //
 // NetBox answers a parameter it ignores with every row, whatever the value.
-// One it applies answers a value no row holds (probeValue) with 400, as it
-// validates the value, or with no rows, which says so once rows are known to
+// One it applies answers a value no row holds (probeValue) with a 400 naming
+// it, as it validates the value, or with no rows, which says so once rows are known to
 // exist (rowsExist). An answer of at most half of every row says so too.
 // Half, not none: the requests aren't one snapshot, and rows added or removed
 // between them mustn't read as an answer.
@@ -285,7 +291,7 @@ type ignoredParam struct {
 // ways: a boolean NetBox applies (one whose false keeps every row, or with
 // rows added on both sides), or one it ignores as rows go.
 func (p *Provider) positiveVerdict(ctx context.Context, objectType, key string) verdict {
-	n, invalid, ok := p.probeCount(ctx, objectType, url.Values{key: {probeValue}})
+	n, counted, invalid, ok := p.probe(ctx, objectType, url.Values{key: {probeValue}}, key, false)
 	switch {
 	case !ok:
 		return verdictUnknown
@@ -293,8 +299,12 @@ func (p *Provider) positiveVerdict(ctx context.Context, objectType, key string) 
 		return verdictApplied
 	case n == 0:
 		return p.rowsExist(ctx, objectType)
+	case !counted:
+		if n, invalid, ok = p.probeCount(ctx, objectType, url.Values{key: {probeValue}}, key); !ok || invalid {
+			return verdictUnknown
+		}
 	}
-	total, invalid, ok := p.probeCount(ctx, objectType, url.Values{})
+	total, invalid, ok := p.probeCount(ctx, objectType, url.Values{}, "")
 	switch {
 	case !ok || invalid:
 		return verdictUnknown
@@ -305,7 +315,7 @@ func (p *Provider) positiveVerdict(ctx context.Context, objectType, key string) 
 	}
 	every := true
 	for _, v := range []string{"true", "false"} {
-		n, invalid, ok := p.probeCount(ctx, objectType, url.Values{key: {v}})
+		n, invalid, ok := p.probeCount(ctx, objectType, url.Values{key: {v}}, key)
 		switch {
 		case !ok:
 			return verdictUnknown
@@ -320,8 +330,9 @@ func (p *Provider) positiveVerdict(ctx context.Context, objectType, key string) 
 	return verdictUnknown
 }
 
-// rowsExist is verdictApplied when objectType's list endpoint has any row,
-// from a count of every row: a parameter that answered no rows is applied.
+// rowsExist is verdictApplied when objectType's list endpoint has any row
+// (probe, uncounted where it can be): a parameter that answered no rows is
+// applied.
 // That it has is kept for cacheTTL per branch, as rows seldom all go; that it
 // has none (verdictOpen), or a count that failed (verdictUnknown), isn't.
 func (p *Provider) rowsExist(ctx context.Context, objectType string) verdict {
@@ -333,9 +344,9 @@ func (p *Provider) rowsExist(ctx context.Context, objectType string) verdict {
 	if ok && time.Now().Before(until) {
 		return verdictApplied
 	}
-	n, invalid, ok := p.probeCount(ctx, objectType, url.Values{})
+	n, _, _, ok := p.probe(ctx, objectType, url.Values{}, "", false)
 	switch {
-	case !ok || invalid:
+	case !ok:
 		return verdictUnknown
 	case n == 0:
 		return verdictOpen
@@ -365,41 +376,68 @@ func (p *Provider) rowsExist(ctx context.Context, objectType string) verdict {
 // value exactly. Some dropped is applied that way, or ignored as rows go, so
 // it points both ways. None dropped leaves in every row the filter names,
 // whichever it is, so it is refused. A 400 there is the negation's, as the
-// positive form alone was taken: NetBox reads it.
+// positive form alone was taken, when it names the negation: NetBox reads it.
 func (p *Provider) negationVerdict(ctx context.Context, objectType, key, positive string, values []string) verdict {
-	m, invalid, ok := p.probeCount(ctx, objectType, url.Values{positive: values})
+	m, mCounted, invalid, ok := p.probe(ctx, objectType, url.Values{positive: values}, "", false)
 	switch {
 	case !ok || invalid:
 		return verdictUnknown
 	case m == 0:
 		return verdictOpen
 	}
-	c, invalid, ok := p.probeCount(ctx, objectType, url.Values{positive: values, key: values})
+	both := url.Values{positive: values, key: values}
+	c, cCounted, invalid, ok := p.probe(ctx, objectType, both, key, false)
 	switch {
 	case !ok:
 		return verdictUnknown
 	case invalid || c == 0:
 		return verdictApplied
-	case c >= m:
+	}
+	if !mCounted || !cCounted {
+		if m, invalid, ok = p.probeCount(ctx, objectType, url.Values{positive: values}, ""); !ok || invalid {
+			return verdictUnknown
+		}
+		if c, invalid, ok = p.probeCount(ctx, objectType, both, key); !ok || invalid {
+			return verdictUnknown
+		}
+	}
+	if c >= m {
 		return verdictIgnored
 	}
 	return verdictUnknown
 }
 
-// probeCount is the count NetBox answers for q on objectType's list endpoint,
-// asking for one brief row. invalid reports a 400, NetBox refusing a value;
-// ok is false when the answer is no count at all.
-func (p *Provider) probeCount(ctx context.Context, objectType string, q url.Values) (n int, invalid, ok bool) {
+// probe asks NetBox for one brief row of q on objectType's list endpoint. n
+// is the count of rows q matches when counted is true; otherwise only whether
+// any does, 0 or 1. It is counted when count asks, or when the listing can't
+// go without: with cursor paging on, NetBox isn't asked to count a probe that
+// only needs to know whether anything matches. invalid reports a 400 that
+// names blame, NetBox refusing that parameter's value; ok is false for any
+// other failure, or an answer with no count when one was needed.
+func (p *Provider) probe(ctx context.Context, objectType string, q url.Values, blame string, count bool) (n int, counted, invalid, ok bool) {
 	q.Set("brief", "true")
-	res, err := p.fetchList(ctx, objectType, q, 1, false)
+	cursor := p.cursorPaging && !count
+	res, err := p.fetchList(ctx, objectType, q, 1, cursor)
 	var apiErr *APIError
 	if errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest {
-		return 0, true, true
+		named := blame != "" && slices.Contains(blamedParams(apiErr.Body), blame)
+		return 0, false, named, named
 	}
-	if err != nil || !res.totalKnown {
-		return 0, false, false
+	switch {
+	case err != nil:
+		return 0, false, false, false
+	case !cursor && res.totalKnown:
+		return res.total, true, false, true
+	case count:
+		return 0, false, false, false
 	}
-	return res.total, false, true
+	return min(len(res.rows), 1), false, false, true
+}
+
+// probeCount is probe, counted.
+func (p *Provider) probeCount(ctx context.Context, objectType string, q url.Values, blame string) (n int, invalid, ok bool) {
+	n, _, invalid, ok = p.probe(ctx, objectType, q, blame, true)
+	return n, invalid, ok
 }
 
 // positiveParam is key with a negated lookup (negatedLookups) turned into its
@@ -425,14 +463,25 @@ func positiveParam(key string) (positive string, negated bool) {
 }
 
 // unknownFilterError is a filter NetBox ignores on the object type, refused
-// before it was sent (checkFilters).
-type unknownFilterError struct{ objectType, param string }
+// before it was sent (checkFilters), or, notAFilter, a parameter that shapes
+// the answer given as a scope's filter (checkScopeFilters).
+type unknownFilterError struct {
+	objectType, param string
+	notAFilter        bool
+}
 
 func (e *unknownFilterError) Error() string {
+	if e.notAFilter {
+		return fmt.Sprintf("netbox: %q isn't a filter on %s", e.param, e.objectType)
+	}
 	return fmt.Sprintf("netbox: %s has no filter %q; NetBox ignores it", e.objectType, e.param)
 }
 
 // Classification reports it as the query's: it can't be answered as written.
 func (e *unknownFilterError) Classification() *provider.UpstreamError {
-	return &provider.UpstreamError{Kind: provider.ErrorKindUnknownFilter, Filter: logSafe(e.param), ObjectType: e.objectType}
+	kind := provider.ErrorKindUnknownFilter
+	if e.notAFilter {
+		kind = provider.ErrorKindNotAFilter
+	}
+	return &provider.UpstreamError{Kind: kind, Filter: logSafe(e.param), ObjectType: e.objectType}
 }

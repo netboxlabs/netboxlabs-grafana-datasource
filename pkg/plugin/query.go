@@ -928,6 +928,9 @@ func queryErrorMessage(err error, viaProxy bool) string {
 		case provider.ErrorKindUnknownFilter:
 			return fmt.Sprintf("NetBox has no filter %q on %s. It would ignore it and return the rows the filter was meant to leave out. Check the field name and operator.",
 				boundDetail(u.Filter), boundDetail(u.ObjectType))
+		case provider.ErrorKindNotAFilter:
+			return fmt.Sprintf("%q isn't a filter on %s: it shapes NetBox's answer and leaves no address out. Remove it from the scope's filters.",
+				boundDetail(u.Filter), boundDetail(u.ObjectType))
 		case provider.ErrorKindAnnotation:
 			return annotationErrorMessage(u)
 		}
@@ -1051,7 +1054,7 @@ func queryErrorStatus(err error) backend.Status {
 		case u.Kind == provider.ErrorKindAnnotation && u.AnnotationReason == provider.AnnotationReasonObjectTypesUnreadable:
 			return backend.StatusInternal
 		case u.Kind == provider.ErrorKindUnknownObjectType, u.Kind == provider.ErrorKindAnnotation, u.Kind == provider.ErrorKindIDFilterIgnored,
-			u.Kind == provider.ErrorKindTooManyIDs, u.Kind == provider.ErrorKindUnknownFilter:
+			u.Kind == provider.ErrorKindTooManyIDs, u.Kind == provider.ErrorKindUnknownFilter, u.Kind == provider.ErrorKindNotAFilter:
 			return backend.StatusBadRequest
 		}
 	}

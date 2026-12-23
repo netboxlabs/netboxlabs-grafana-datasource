@@ -474,8 +474,21 @@ func TestQueryError_TooManyIDs(t *testing.T) {
 	}
 }
 
-// A scope filter NetBox doesn't list is refused before the listing:
-// NetBox would ignore it and the scope would widen. The message names the
+// A parameter that shapes NetBox's answer, given as a scope's filter, is
+// refused as not a filter: there is no typo to look for, it has to go.
+func TestQueryError_NotAFilter(t *testing.T) {
+	err := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindNotAFilter, Filter: "ordering", ObjectType: "ipam/ip-addresses"}}
+	want := `"ordering" isn't a filter on ipam/ip-addresses: it shapes NetBox's answer and leaves no address out. Remove it from the scope's filters.`
+	if got := queryErrorMessage(err, false); got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if got := queryErrorStatus(err); got != backend.StatusBadRequest {
+		t.Errorf("status = %v, want bad request", got)
+	}
+}
+
+// A filter NetBox doesn't list is refused before the listing: NetBox would
+// ignore it and the query would widen. The message names the
 // parameter as it would be sent, bounded like every echoed string, and the
 // query is the reader's to fix, so it is a 400.
 func TestQueryError_UnknownFilter(t *testing.T) {

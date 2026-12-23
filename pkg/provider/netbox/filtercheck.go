@@ -2,6 +2,7 @@ package netbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -154,7 +155,8 @@ var negatedLookups = map[string]string{"n": "", "nic": "ic", "nie": "ie", "nisw"
 
 // askIgnored asks NetBox whether it ignores the parameter key, sent with
 // values, on objectType's list endpoint: positiveVerdict, or negationVerdict
-// for a negated lookup. Each request is one brief row, read for its count.
+// for a negated lookup. Each request is one row, brief but for a __n's
+// (exactNegationVerdict), read for its count.
 //
 // The answer comes as a flight: one already landed for a kept answer, else
 // the question in progress, joined by every query asking it meanwhile. It
@@ -163,9 +165,11 @@ var negatedLookups = map[string]string{"n": "", "nic": "ic", "nie": "ie", "nisw"
 //
 // Only an answer that NetBox ignores it refuses anything (verdict). Answers
 // are kept for cacheTTL per branch (a negation's per value too), so a rule
-// refused on every evaluation doesn't ask again each time, and a NetBox
-// failing or too slow to answer isn't asked on every query. One the rows as
-// they stand can't give isn't kept: the next call asks again.
+// refused on every evaluation doesn't ask again each time. One NetBox can't
+// give, failing or too slow to answer, is kept for schemaRetryTTL only, so it
+// isn't asked on every query but a filter it ignores isn't sent unchecked for
+// long. One the rows as they stand can't give isn't kept: the next call asks
+// again.
 func (p *Provider) askIgnored(ctx context.Context, objectType, key string, values []string) *filterFlight {
 	return p.ignoredFlight(ctx, objectType, key, values, true)
 }
@@ -215,7 +219,11 @@ func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, va
 				p.ignoredParams = map[string]ignoredParam{}
 			}
 			dropExpired(p.ignoredParams, time.Now(), func(v ignoredParam) time.Time { return v.until })
-			p.ignoredParams[cacheKey] = ignoredParam{ignored: v == verdictIgnored, until: time.Now().Add(cacheTTL)}
+			ttl := cacheTTL
+			if v == verdictUnknown {
+				ttl = schemaRetryTTL
+			}
+			p.ignoredParams[cacheKey] = ignoredParam{ignored: v == verdictIgnored, until: time.Now().Add(ttl)}
 		}
 		p.mu.Unlock()
 		f.ignored = v == verdictIgnored
@@ -233,7 +241,8 @@ const (
 	// nothing NetBox would have, so it is sent, and the next call asks again.
 	verdictOpen verdict = iota
 	// verdictUnknown is an answer NetBox can't give: a request failed or ran
-	// out of time, or the answers point both ways. The filter is sent.
+	// out of time, or the answers point both ways. The filter is sent, and the
+	// answer kept for a short while only.
 	verdictUnknown
 	// verdictApplied is NetBox applying the parameter.
 	verdictApplied
@@ -374,9 +383,10 @@ func (p *Provider) rowsExist(ctx context.Context, objectType string) verdict {
 // __n as an exact match whatever the positive form's lookup, so one applied
 // beside a case-blind positive form (serial) drops only the rows holding the
 // value exactly. Some dropped is applied that way, or ignored as rows go, so
-// it points both ways. None dropped leaves in every row the filter names,
-// whichever it is, so it is refused. A 400 there is the negation's, as the
-// positive form alone was taken, when it names the negation: NetBox reads it.
+// it points both ways. None dropped is ignored, but for a __n beside such a
+// positive form: one row is read to tell (exactNegationVerdict). A 400 there
+// is the negation's, as the positive form alone was taken, when it names the
+// negation: NetBox reads it.
 func (p *Provider) negationVerdict(ctx context.Context, objectType, key, positive string, values []string) verdict {
 	m, mCounted, invalid, ok := p.probe(ctx, objectType, url.Values{positive: values}, "", false)
 	switch {
@@ -401,10 +411,81 @@ func (p *Provider) negationVerdict(ctx context.Context, objectType, key, positiv
 			return verdictUnknown
 		}
 	}
-	if c >= m {
-		return verdictIgnored
+	switch {
+	case c < m:
+		return verdictUnknown
+	case strings.HasSuffix(key, "__n"):
+		return p.exactNegationVerdict(ctx, objectType, key, positive, values)
 	}
-	return verdictUnknown
+	return verdictIgnored
+}
+
+// exactNegationVerdict settles a __n that dropped none of the rows its
+// positive form matches. NetBox builds __n as an exact match whatever the
+// positive form's lookup, and the other negations with the same lookup as
+// theirs. So beside a case-blind positive form (serial) none dropped is also
+// the negation applied to values no row holds exactly, which leaves in every
+// row as it should. One row the positive form matches is read. Holding one of
+// the values exactly, it would have been dropped: the negation is ignored.
+// Holding other text, the two are asked again with that text, which it holds
+// exactly. Holding no text (a number, a reference, a choice, or a field it
+// doesn't have), the positive form matched it exactly: ignored.
+func (p *Provider) exactNegationVerdict(ctx context.Context, objectType, key, positive string, values []string) verdict {
+	held, text, ok := p.heldText(ctx, objectType, positive, url.Values{positive: values})
+	switch {
+	case !ok:
+		return verdictUnknown
+	case !text || slices.Contains(values, held):
+		return verdictIgnored
+	case held == "":
+		return verdictUnknown
+	}
+	m, invalid, ok := p.probeCount(ctx, objectType, url.Values{positive: {held}}, "")
+	if !ok || invalid || m == 0 {
+		return verdictUnknown
+	}
+	c, invalid, ok := p.probeCount(ctx, objectType, url.Values{positive: {held}, key: {held}}, key)
+	switch {
+	case !ok:
+		return verdictUnknown
+	case invalid || c < m:
+		return verdictApplied
+	}
+	return verdictIgnored
+}
+
+// heldText is the text the first row q matches on objectType holds in field,
+// read from custom_fields for a custom field (cf_). text is false when it
+// holds none there: a number, an object, null, or no such property. NetBox
+// answers ?fields= naming no property with an empty object, and an older one
+// ignores it and serializes the whole row, so either way it is read. ok is
+// false when no row could be read.
+func (p *Provider) heldText(ctx context.Context, objectType, field string, q url.Values) (held string, text, ok bool) {
+	prop, cf := field, ""
+	if name, isCF := strings.CutPrefix(field, "cf_"); isCF {
+		prop, cf = "custom_fields", name
+	}
+	q.Set(fieldsParam, prop)
+	res, err := p.fetchList(ctx, objectType, q, 1, p.cursorPaging)
+	if err != nil || len(res.rows) == 0 {
+		return "", false, false
+	}
+	var row map[string]json.RawMessage
+	if json.Unmarshal(res.rows[0], &row) != nil {
+		return "", false, false
+	}
+	raw := row[prop]
+	if cf != "" {
+		var cfs map[string]json.RawMessage
+		if json.Unmarshal(raw, &cfs) != nil {
+			return "", false, true
+		}
+		raw = cfs[cf]
+	}
+	if json.Unmarshal(raw, &held) != nil {
+		return "", false, true
+	}
+	return held, true, true
 }
 
 // probe asks NetBox for one brief row of q on objectType's list endpoint. n

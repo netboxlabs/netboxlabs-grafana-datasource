@@ -136,12 +136,31 @@ func (k fakeFilter) rows(v string) (rows uint8, others bool, status int) {
 	return fakeRows, true, http.StatusOK
 }
 
+// held is what row i holds in the field the filter reads, as JSON, or "" for
+// no such field: the text "acme" on the rows a text filter matches, in either
+// case for a case-blind one, and 3 for a validated one.
+func (k fakeFilter) held(i int) string {
+	matched := fakeMatched&(1<<i) != 0
+	switch {
+	case k == caseBlindFilter && i == 1:
+		return `"ACME"`
+	case (k == caseBlindFilter || k == textFilter) && matched:
+		return `"acme"`
+	case k == validatedFilter && matched:
+		return `3`
+	case k == caseBlindFilter || k == textFilter || k == validatedFilter:
+		return `null`
+	}
+	return ""
+}
+
 // fakeNetBoxFilters is the filters the fake NetBox has on ipam/ip-addresses,
 // as NetBox 4.7.7 builds them; any other parameter is ignored.
 //
 // The schema's (scopeFilterSchema), then two it doesn't list: vrf_id, as if an
 // upgrade added it since the schema was read, and assigned, a boolean. Then
-// the custom fields: owner_ref is loose text (no lookup but __empty), owner_
+// the custom fields: owner_ref is loose text, case-blind (no lookup but
+// __empty), owner_
 // exact text, _legacy and rack_u integers, flag a boolean, since a date, color
 // a select, colors a multiselect, peers a multiobject (an exact match only),
 // hidden one the token can't see in the custom-field list. site_code (on
@@ -156,7 +175,7 @@ var fakeNetBoxFilters = map[string]fakeFilter{
 	"vrf_id": validatedFilter, "vrf_id__n": negatedValidatedFilter, "assigned": booleanFilter,
 	"serial": caseBlindFilter, "serial__n": negatedExactFilter,
 
-	"cf_owner_ref": textFilter, "cf_owner_ref__empty": booleanFilter,
+	"cf_owner_ref": caseBlindFilter, "cf_owner_ref__empty": booleanFilter,
 	"cf_owner_": textFilter, "cf_owner___ic": textFilter, "cf_owner___n": negatedTextFilter,
 	"cf__legacy": validatedFilter, "cf__legacy__gte": validatedFilter,
 	"cf_flag": booleanFilter, "cf_flag__empty": booleanFilter,
@@ -190,11 +209,12 @@ type scopeFake struct {
 }
 
 // scopeFakeCounts is what a scopeFake counts: listings, schema reads, the
-// check's own requests, those of them NetBox counts, and those that count
-// every row. sent is the query of the last listing.
+// check's own requests, those of them NetBox counts, those that count every
+// row, and its reads of one row's field. sent is the query of the last
+// listing.
 type scopeFakeCounts struct {
-	listings, schemaReads, probes, counted, wholes atomic.Int32
-	sent                                           atomic.Value
+	listings, schemaReads, probes, counted, wholes, rowReads atomic.Int32
+	sent                                                     atomic.Value
 }
 
 func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
@@ -228,8 +248,52 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 		}
 		_, _ = w.Write([]byte(f.schema))
 	})
+	// match is the rows q's filters match, stacked with AND as NetBox's are,
+	// whether they all match rows holding no value, whether q has a filter,
+	// and the status NetBox answers, with the parameter it names.
+	match := func(q url.Values) (rows uint8, others, filtered bool, code int, blamed string) {
+		rows, others = fakeRows, true
+		for k, vs := range q {
+			if k == "limit" || k == "offset" || k == "brief" || k == startParam || k == fieldsParam {
+				continue
+			}
+			filtered = true
+			r, o, code := f.filters[k].rows(vs[0])
+			if code != http.StatusOK {
+				return 0, false, true, code, k
+			}
+			rows, others = rows&r, others && o
+		}
+		return rows, others, filtered, http.StatusOK, ""
+	}
 	listing := func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		if prop := q.Get(fieldsParam); !q.Has("brief") && q.Get("limit") == "1" && prop != "" && prop != "id" {
+			// The check reading one row's field: the first row matched.
+			c.rowReads.Add(1)
+			rows, _, _, code, _ := match(q)
+			if code != http.StatusOK || rows == 0 {
+				_, _ = w.Write([]byte(`{"next":null,"results":[]}`))
+				return
+			}
+			i := bits.TrailingZeros8(rows)
+			fields := []string{}
+			for k := range q {
+				name, cf := strings.CutPrefix(k, "cf_")
+				if strings.Contains(name, "__") || (prop == "custom_fields") != cf {
+					continue
+				}
+				if v := f.filters[k].held(i); v != "" {
+					fields = append(fields, fmt.Sprintf("%q:%s", name, v))
+				}
+			}
+			row := strings.Join(fields, ",")
+			if prop == "custom_fields" {
+				row = `"custom_fields":{` + row + `}`
+			}
+			_, _ = fmt.Fprintf(w, `{"count":1,"next":null,"results":[{%s}]}`, row)
+			return
+		}
 		if !q.Has("brief") {
 			c.listings.Add(1)
 			c.sent.Store(q)
@@ -242,20 +306,11 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 			w.WriteHeader(s)
 			return
 		}
-		// Filters stack with AND, as NetBox's do.
-		rows, others, filtered := fakeRows, true, false
-		for k, vs := range q {
-			if k == "limit" || k == "offset" || k == "brief" || k == startParam {
-				continue
-			}
-			filtered = true
-			r, o, code := f.filters[k].rows(vs[0])
-			if code != http.StatusOK {
-				w.WriteHeader(code)
-				_, _ = fmt.Fprintf(w, `{%q:["Select a valid choice."]}`, k)
-				return
-			}
-			rows, others = rows&r, others && o
+		rows, others, filtered, code, blamed := match(q)
+		if code != http.StatusOK {
+			w.WriteHeader(code)
+			_, _ = fmt.Fprintf(w, `{%q:["Select a valid choice."]}`, blamed)
+			return
 		}
 		cursor := q.Has(startParam)
 		if !cursor {
@@ -653,16 +708,36 @@ func TestQuery_SlowNetBoxDoesntHoldTheQuery(t *testing.T) {
 
 // NetBox builds __n as an exact match beside a case-blind filter (serial). A
 // negation that drops some of the rows its positive form matches is sent:
-// NetBox applies it, matching case. One that drops none leaves in every row
-// it names, so it is refused, as one NetBox ignores is.
+// NetBox applies it, matching case. So is one whose value no row holds
+// exactly, in that case: applied, it drops none of them, and every row is
+// the right answer. One row is read to tell it from a __n NetBox ignores: a
+// loose custom field (owner_ref) has none, whether its row holds the value in
+// that case or not, and a misspelled field none either.
 func TestResolveScope_NegationBesideACaseBlindFilter(t *testing.T) {
-	p, _ := scopeFake{}.start(t)
-	if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "serial", Operator: "n", Value: "acme"}}, []string{"ip"}, 10); err != nil {
-		t.Errorf("serial__n=acme: err = %v, want the scope listed", err)
-	}
-	_, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "serial", Operator: "n", Value: "Acme"}}, []string{"ip"}, 10)
-	if u := provider.Classify(err); u == nil || u.Filter != "serial__n" {
-		t.Errorf("serial__n=Acme: err = %v, want it refused: it drops none of the rows it names", err)
+	for _, tc := range []struct {
+		field, value string
+		refused      bool
+	}{
+		{"serial", "acme", false},
+		{"serial", "Acme", false},
+		{"cf_owner_ref", "acme", true},
+		{"cf_owner_ref", "Acme", true},
+		{"seriall", "Acme", true},
+	} {
+		t.Run(tc.field+"__n="+tc.value, func(t *testing.T) {
+			p, c := scopeFake{}.start(t)
+			_, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: tc.field, Operator: "n", Value: tc.value}}, []string{"ip"}, 10)
+			u := provider.Classify(err)
+			switch {
+			case tc.refused && (u == nil || u.Filter != tc.field+"__n"):
+				t.Errorf("err = %v, want it refused", err)
+			case !tc.refused && err != nil:
+				t.Errorf("err = %v, want the scope listed", err)
+			}
+			if n := c.listings.Load(); tc.refused == (n != 0) {
+				t.Errorf("listings = %d", n)
+			}
+		})
 	}
 }
 
@@ -708,6 +783,38 @@ func TestQuery_SchemaReadAgainStillJudges(t *testing.T) {
 			}
 			if took := time.Since(began); took > 400*time.Millisecond {
 				t.Errorf("the queries took %v, want no wait for the schema read", took)
+			}
+		})
+	}
+}
+
+// An answer NetBox couldn't give is kept a short while only (schemaRetryTTL),
+// so a filter it ignores isn't sent unchecked for long after a failure. One
+// it gave is kept for cacheTTL.
+func TestQuery_KeepsAnAnswerNetBoxCouldntGiveBriefly(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		fake           scopeFake
+		filter         string
+		longer, within time.Duration
+	}{
+		{"failing", scopeFake{probeStatus: http.StatusInternalServerError}, "tennant", 0, schemaRetryTTL},
+		{"answering", scopeFake{}, "cf_owner_ref", schemaRetryTTL, cacheTTL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := tc.fake.start(t)
+			if _, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: []provider.Filter{{Field: tc.filter, Value: "acme"}}}); err != nil {
+				t.Fatalf("err = %v, want the listing to run", err)
+			}
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if len(p.ignoredParams) != 1 {
+				t.Fatalf("kept %d answers, want 1", len(p.ignoredParams))
+			}
+			for _, v := range p.ignoredParams {
+				if left := time.Until(v.until); left <= tc.longer || left > tc.within {
+					t.Errorf("kept for %v, want more than %v and at most %v", left, tc.longer, tc.within)
+				}
 			}
 		})
 	}

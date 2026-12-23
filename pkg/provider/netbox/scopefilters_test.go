@@ -26,73 +26,111 @@ var scopeFilterSchema = func() string {
 	return `{"paths":{"/api/ipam/ip-addresses/":{"get":{"parameters":[` + strings.Join(params, ",") + `]}}}}`
 }()
 
-// scopeCustomFields is the custom-field list the scope check reads, shaped as
-// NetBox 4.7.7 lists them. NetBox builds an ip-addresses filter for a field
-// assigned to ipam.ipaddress whose filtering isn't disabled and whose type it
-// can filter (not JSON). Lookups follow the type and filter logic: a text
-// field with loose logic, the default, takes none but __empty, and neither
-// does a boolean. A number or date takes the numeric lookups and a select the
-// text ones (both measured: the others answer every row). undeclared stands
-// for a list that doesn't say.
-const scopeCustomFields = `{"count":13,"next":null,"results":[
-	{"id":1,"name":"owner_ref","type":{"value":"text"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
-	{"id":2,"name":"owner_","type":{"value":"text"},"filter_logic":{"value":"exact"},"object_types":["ipam.ipaddress"]},
-	{"id":3,"name":"_legacy","type":{"value":"integer"},"filter_logic":{"value":"exact"},"object_types":["dcim.device","ipam.ipaddress"]},
-	{"id":4,"name":"site_code","type":{"value":"text"},"filter_logic":{"value":"loose"},"object_types":["dcim.device"]},
-	{"id":5,"name":"muted","type":{"value":"text"},"filter_logic":{"value":"disabled"},"object_types":["ipam.ipaddress"]},
-	{"id":6,"name":"blob","type":{"value":"json"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
-	{"id":7,"name":"flag","type":{"value":"boolean"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
-	{"id":8,"name":"undeclared","type":{"value":"text"}},
-	{"id":9,"name":"rack_u","type":{"value":"integer"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
-	{"id":10,"name":"since","type":{"value":"date"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
-	{"id":11,"name":"color","type":{"value":"select"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
-	{"id":12,"name":"colors","type":{"value":"multiselect"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
-	{"id":13,"name":"peers","type":{"value":"multiobject"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]}]}`
+// fakeFilter is how the fake NetBox answers one filter over its five
+// addresses, two of which hold "acme" (or 3) wherever a value is matched.
+type fakeFilter int
 
-// scopeNetBoxApplies is what the fake NetBox applies on ipam/ip-addresses:
-// every parameter scopeFilterSchema declares, the custom-field filters NetBox
-// builds from scopeCustomFields, and three it applies that the schema and the
-// list don't show: vrf_id (a schema read before an upgrade), cf_hidden (a
-// field the token can't see in the list) and assigned, a boolean filter that
-// drops a value it can't read, as NetBox's do. Anything else is ignored.
-func scopeNetBoxApplies(param, value string) bool {
-	switch param {
-	case "parent", "tenant", "tenant__n", "status", "status__n", "status__ic", "status__empty", "tag", "tag__n", "tag__any", "mask_length", "mask_length__gte", "q",
-		"cf_owner_ref", "cf_owner_ref__empty", "cf_owner_", "cf_owner___ic", "cf__legacy", "cf__legacy__gte", "cf_flag", "cf_flag__empty",
-		"cf_undeclared__ic", "cf_rack_u", "cf_rack_u__lt", "cf_since", "cf_color", "cf_color__isw", "cf_colors", "cf_colors__iregex", "cf_peers__gte",
-		"vrf_id", "cf_hidden":
-		return true
-	case "assigned":
-		return value == "true" || value == "false"
+const (
+	// ignoredFilter is a parameter NetBox doesn't have: every row, whatever
+	// the value.
+	ignoredFilter fakeFilter = iota
+	// textFilter matches the rows holding the value.
+	textFilter
+	// validatedFilter answers 400 on a value it doesn't take (a number, a
+	// date, a slug), and otherwise matches as textFilter does.
+	validatedFilter
+	// booleanFilter drops a value it can't read; true is two rows, false the
+	// other three.
+	booleanFilter
+	// negatedTextFilter is every row but those holding the value.
+	negatedTextFilter
+	// negatedValidatedFilter is negatedTextFilter that validates as
+	// validatedFilter does.
+	negatedValidatedFilter
+)
+
+func (k fakeFilter) answer(v string) (count, status int) {
+	match := v == "acme" || v == "3"
+	invalid := v == probeValue || v == "true" || v == "false"
+	switch k {
+	case textFilter:
+		if match {
+			return 2, http.StatusOK
+		}
+		return 0, http.StatusOK
+	case validatedFilter:
+		if invalid {
+			return 0, http.StatusBadRequest
+		}
+		if match {
+			return 2, http.StatusOK
+		}
+		return 0, http.StatusOK
+	case booleanFilter:
+		switch v {
+		case "true":
+			return 2, http.StatusOK
+		case "false":
+			return 3, http.StatusOK
+		}
+	case negatedTextFilter:
+		if match {
+			return 3, http.StatusOK
+		}
+	case negatedValidatedFilter:
+		if invalid {
+			return 0, http.StatusBadRequest
+		}
+		if match {
+			return 3, http.StatusOK
+		}
 	}
-	return false
+	return 5, http.StatusOK
 }
 
-// fakeAddressListing answers ipam/ip-addresses as NetBox does: five addresses,
-// one when the request carries a parameter applies takes, all five when every
-// parameter is ignored.
-func fakeAddressListing(applies func(param, value string) bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		count := 5
-		for k, vs := range q {
-			if k != "limit" && k != "offset" && k != "brief" && applies(k, vs[0]) {
-				count = 1
-			}
-		}
-		_, _ = fmt.Fprintf(w, `{"count":%d,"next":null,"results":[]}`, count)
-	}
+// fakeNetBoxFilters is the filters the fake NetBox has on ipam/ip-addresses,
+// as NetBox 4.7.7 builds them; any other parameter is ignored.
+//
+// The schema's (scopeFilterSchema), then two it doesn't list: vrf_id, as if an
+// upgrade added it since the schema was read, and assigned, a boolean. Then
+// the custom fields: owner_ref is loose text (no lookup but __empty), owner_
+// exact text, _legacy and rack_u integers, flag a boolean, since a date, color
+// a select, colors a multiselect, peers a multiobject (an exact match only),
+// hidden one the token can't see in the custom-field list. site_code (on
+// devices only), muted (filtering disabled) and blob (JSON) have none, like
+// any parameter not here.
+var fakeNetBoxFilters = map[string]fakeFilter{
+	"parent": textFilter, "tenant": validatedFilter, "tenant__n": negatedValidatedFilter,
+	"status": validatedFilter, "status__n": negatedValidatedFilter, "status__ic": textFilter, "status__empty": booleanFilter,
+	"tag": validatedFilter, "tag__n": negatedValidatedFilter, "tag__any": validatedFilter,
+	"mask_length": validatedFilter, "mask_length__gte": validatedFilter, "q": textFilter,
+
+	"vrf_id": validatedFilter, "vrf_id__n": negatedValidatedFilter, "assigned": booleanFilter,
+
+	"cf_owner_ref": textFilter, "cf_owner_ref__empty": booleanFilter,
+	"cf_owner_": textFilter, "cf_owner___ic": textFilter, "cf_owner___n": negatedTextFilter,
+	"cf__legacy": validatedFilter, "cf__legacy__gte": validatedFilter,
+	"cf_flag": booleanFilter, "cf_flag__empty": booleanFilter,
+	"cf_rack_u": validatedFilter, "cf_rack_u__lt": validatedFilter, "cf_rack_u__n": negatedValidatedFilter,
+	"cf_since": validatedFilter, "cf_since__n": negatedValidatedFilter,
+	"cf_color": textFilter, "cf_color__isw": textFilter, "cf_color__n": negatedTextFilter, "cf_color__nisw": negatedTextFilter,
+	"cf_colors": textFilter, "cf_colors__iregex": textFilter, "cf_colors__n": negatedTextFilter,
+	"cf_peers":  validatedFilter,
+	"cf_hidden": textFilter, "cf_hidden__n": negatedTextFilter,
+	"cf_site_code": ignoredFilter, "cf_muted": ignoredFilter, "cf_blob": ignoredFilter,
 }
 
 // scopeFake is a NetBox for the scope check: the schema (schemaStatus other
-// than 200 refuses it), the custom-field list (cfStatus likewise), and the
-// address listing (fakeAddressListing with applies, scopeNetBoxApplies when
-// nil; probeStatus other than 200 refuses the check's own requests).
+// than 200 refuses it) and the address listing, whose filters are filters
+// (fakeNetBoxFilters when nil), over five addresses or, when empty is set,
+// none. The check's own requests ask for brief rows; probeStatus other than
+// 200 refuses them, and drift adds a row to each answer that is every row, as
+// if addresses were being created meanwhile.
 type scopeFake struct {
-	schema                              string
-	schemaStatus, cfStatus, probeStatus int
-	customFields                        string
-	applies                             func(param, value string) bool
+	schema                    string
+	schemaStatus, probeStatus int
+	filters                   map[string]fakeFilter
+	empty, drift              bool
 }
 
 // scopeFakeCounts is what a scopeFake counts: scope listings, schema reads and
@@ -104,11 +142,8 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 	if f.schema == "" {
 		f.schema = scopeFilterSchema
 	}
-	if f.customFields == "" {
-		f.customFields = scopeCustomFields
-	}
-	if f.applies == nil {
-		f.applies = scopeNetBoxApplies
+	if f.filters == nil {
+		f.filters = fakeNetBoxFilters
 	}
 	status := func(s int) int {
 		if s == 0 {
@@ -117,7 +152,6 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 		return s
 	}
 	var c scopeFakeCounts
-	listing := fakeAddressListing(f.applies)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/schema/", func(w http.ResponseWriter, _ *http.Request) {
 		c.schemaReads.Add(1)
@@ -127,65 +161,71 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 		}
 		_, _ = w.Write([]byte(f.schema))
 	})
-	mux.HandleFunc("/api/extras/custom-fields/", func(w http.ResponseWriter, _ *http.Request) {
-		if s := status(f.cfStatus); s != http.StatusOK {
+	mux.HandleFunc("/api/ipam/ip-addresses/", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if !q.Has("brief") {
+			c.listings.Add(1)
+			_, _ = w.Write([]byte(`{"count":0,"next":null,"results":[]}`))
+			return
+		}
+		n := c.probes.Add(1)
+		if s := status(f.probeStatus); s != http.StatusOK {
 			w.WriteHeader(s)
 			return
 		}
-		_, _ = w.Write([]byte(f.customFields))
-	})
-	mux.HandleFunc("/api/ipam/ip-addresses/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Has("brief") {
-			c.probes.Add(1)
-			if s := status(f.probeStatus); s != http.StatusOK {
-				w.WriteHeader(s)
-				return
+		count, code := 5, http.StatusOK
+		for k, vs := range q {
+			if k != "limit" && k != "offset" && k != "brief" {
+				count, code = f.filters[k].answer(vs[0])
 			}
-		} else {
-			c.listings.Add(1)
 		}
-		listing(w, r)
+		switch {
+		case code != http.StatusOK:
+			w.WriteHeader(code)
+			return
+		case f.empty:
+			count = 0
+		case f.drift && count == 5:
+			count += int(n)
+		}
+		_, _ = fmt.Fprintf(w, `{"count":%d,"next":null,"results":[]}`, count)
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
 	p.namesWaitOverride = 2 * time.Second
-	p.customFieldsWaitOverride = 2 * time.Second
 	return p, &c
 }
 
-// NetBox answers a query parameter it doesn't know with 200 and every row, so
-// a scope filter it would ignore makes the scope the whole address table, or
-// all of a prefix where a typo meant a tenant within it. Each is
-// refused before the listing, naming the parameter as it would be sent.
+// A filter NetBox would ignore fails the query, naming the parameter, before
+// anything is listed: NetBox would answer it with every address.
 func TestResolveScope_RefusesAFilterNetBoxWouldIgnore(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		filters []provider.Filter
-		want    string
+		param   string
 	}{
 		{"misspelled field", []provider.Filter{{Field: "tennant", Value: "acme"}}, "tennant"},
 		{"operator the field doesn't take", []provider.Filter{{Field: "tenant", Operator: "empty"}}, "tenant__empty"},
-		{"comparison on a text field", []provider.Filter{{Field: "status", Operator: "gt", Value: "1"}}, "status__gt"},
-		{"typo beside a known filter", []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}, {Field: "tennant", Value: "acme"}}, "tennant"},
-		{"custom field this NetBox doesn't have", []provider.Filter{{Field: "cf_owner_reff", Value: "x"}}, "cf_owner_reff"},
-		{"custom field typo with a lookup", []provider.Filter{{Field: "cf_owner_reff", Operator: "n", Value: "x"}}, "cf_owner_reff__n"},
+		{"misspelled field beside a good one", []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}, {Field: "tennant", Value: "acme"}}, "tennant"},
+		{"misspelled custom field", []provider.Filter{{Field: "cf_owner_reff", Value: "x"}}, "cf_owner_reff"},
 		{"custom field on another model", []provider.Filter{{Field: "cf_site_code", Value: "LON"}}, "cf_site_code"},
-		{"custom field with filtering off", []provider.Filter{{Field: "cf_muted", Value: "x"}}, "cf_muted"},
+		{"custom field with filtering disabled", []provider.Filter{{Field: "cf_muted", Value: "x"}}, "cf_muted"},
 		{"custom field NetBox can't filter", []provider.Filter{{Field: "cf_blob", Value: "1"}}, "cf_blob"},
 		{"lookup on a loose text custom field", []provider.Filter{{Field: "cf_owner_ref", Operator: "ic", Value: "team"}}, "cf_owner_ref__ic"},
-		{"lookup on a boolean custom field", []provider.Filter{{Field: "cf_flag", Operator: "n", Value: "true"}}, "cf_flag__n"},
-		{"negation of a misspelled field", []provider.Filter{{Field: "tennant", Operator: "n", Value: "acme"}}, "tennant__n"},
-		{"negation of a field the custom-field list doesn't have", []provider.Filter{{Field: "cf_owner_reff", Operator: "nic", Value: "team"}}, "cf_owner_reff__nic"},
 		{"text lookup on an integer custom field", []provider.Filter{{Field: "cf_rack_u", Operator: "ic", Value: "4"}}, "cf_rack_u__ic"},
 		{"regex on a date custom field", []provider.Filter{{Field: "cf_since", Operator: "regex", Value: "2026"}}, "cf_since__regex"},
 		{"comparison on a select custom field", []provider.Filter{{Field: "cf_color", Operator: "gte", Value: "a"}}, "cf_color__gte"},
-		{"comparison on a multiselect custom field", []provider.Filter{{Field: "cf_colors", Operator: "lt", Value: "a"}}, "cf_colors__lt"},
-		{"comparison on an exact text custom field", []provider.Filter{{Field: "cf_owner_", Operator: "gt", Value: "a"}}, "cf_owner___gt"},
-		// Declared, but they shape or page the response: none narrows it.
-		{"ordering", []provider.Filter{{Field: "ordering", Value: "address"}}, "ordering"},
+		{"lookup on a multiobject custom field", []provider.Filter{{Field: "cf_peers", Operator: "gte", Value: "1"}}, "cf_peers__gte"},
+		{"negation on a boolean custom field", []provider.Filter{{Field: "cf_flag", Operator: "n", Value: "true"}}, "cf_flag__n"},
+		{"negation on a loose text custom field", []provider.Filter{{Field: "cf_owner_ref", Operator: "n", Value: "acme"}}, "cf_owner_ref__n"},
+		{"negation on a multiobject custom field", []provider.Filter{{Field: "cf_peers", Operator: "n", Value: "3"}}, "cf_peers__n"},
+		{"negation of a misspelled field", []provider.Filter{{Field: "tennant", Operator: "n", Value: "acme"}}, "tennant__n"},
+		{"negation of a misspelled custom field", []provider.Filter{{Field: "cf_owner_reff", Operator: "nic", Value: "acme"}}, "cf_owner_reff__nic"},
+		{"ordering", []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}, {Field: "ordering", Value: "address"}}, "ordering"},
 		{"limit", []provider.Filter{{Field: "limit", Value: "5"}}, "limit"},
 		{"brief", []provider.Filter{{Field: "brief", Value: "true"}}, "brief"},
+		{"cursor start", []provider.Filter{{Field: "start", Value: "0"}}, "start"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, c := scopeFake{}.start(t)
@@ -194,47 +234,55 @@ func TestResolveScope_RefusesAFilterNetBoxWouldIgnore(t *testing.T) {
 			if u == nil || u.Kind != provider.ErrorKindUnknownFilter {
 				t.Fatalf("err = %v, want an unknown-filter refusal", err)
 			}
-			if u.Filter != tc.want || u.ObjectType != "ipam/ip-addresses" {
-				t.Errorf("refusal names %q on %q, want %q on ipam/ip-addresses", u.Filter, u.ObjectType, tc.want)
+			if u.Filter != tc.param || u.ObjectType != "ipam/ip-addresses" {
+				t.Errorf("refused %q on %q, want %q on ipam/ip-addresses", u.Filter, u.ObjectType, tc.param)
 			}
 			if n := c.listings.Load(); n != 0 {
-				t.Errorf("the listing ran %d times; a refused scope must not reach NetBox", n)
+				t.Errorf("the listing ran %d times, want none", n)
 			}
 		})
 	}
 }
 
-// Every filter NetBox lists for the endpoint goes through, including operators
-// the editor doesn't offer. A custom field is judged by name against the
-// custom-field list, since the schema never lists them. A row with no value
-// never reaches NetBox, so it isn't judged either.
-func TestResolveScope_SendsFiltersNetBoxLists(t *testing.T) {
+// A filter NetBox applies is sent, however the check learns it: the schema
+// declares it, or NetBox answers like a filter it applies. That covers one an
+// upgrade added since the schema was read and a custom field the token can't
+// see in the custom-field list. A negation whose value no address holds
+// excludes nothing, so it is sent as it is.
+func TestResolveScope_SendsFiltersNetBoxApplies(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		filters []provider.Filter
+		asked   bool
 	}{
-		{"plain field", []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}}},
-		{"exact spelled out", []provider.Filter{{Field: "parent", Operator: "exact", Value: "10.0.0.0/8"}}},
-		{"negation", []provider.Filter{{Field: "tenant", Operator: "n", Value: "acme"}}},
-		{"text lookup", []provider.Filter{{Field: "status", Operator: "ic", Value: "act"}}},
-		{"is empty", []provider.Filter{{Field: "status", Operator: "empty"}}},
-		{"has any value", []provider.Filter{{Field: "status", Operator: "nempty"}}},
-		{"lookup outside the editor's list", []provider.Filter{{Field: "tag", Operator: "any", Value: "edge"}}},
-		{"number comparison", []provider.Filter{{Field: "mask_length", Operator: "gte", Value: "24"}}},
-		{"known custom field", []provider.Filter{{Field: "cf_owner_ref", Value: "x"}}},
-		{"loose text custom field is empty", []provider.Filter{{Field: "cf_owner_ref", Operator: "empty"}}},
-		{"loose text custom field has any value", []provider.Filter{{Field: "cf_owner_ref", Operator: "nempty"}}},
-		{"exact text custom field, a lookup", []provider.Filter{{Field: "cf_owner_", Operator: "ic", Value: "x"}}},
-		{"custom field name ending in _", []provider.Filter{{Field: "cf_owner_", Value: "x"}}},
-		{"custom field name starting with _, a comparison", []provider.Filter{{Field: "cf__legacy", Operator: "gte", Value: "5"}}},
-		{"boolean custom field", []provider.Filter{{Field: "cf_flag", Value: "true"}}},
-		{"custom field the list doesn't place", []provider.Filter{{Field: "cf_undeclared", Operator: "ic", Value: "x"}}},
-		{"comparison on an integer custom field", []provider.Filter{{Field: "cf_rack_u", Operator: "lt", Value: "4"}}},
-		{"negation on a date custom field", []provider.Filter{{Field: "cf_since", Operator: "n", Value: "2026-01-02"}}},
-		{"text lookup on a select custom field", []provider.Filter{{Field: "cf_color", Operator: "nisw", Value: "r"}}},
-		{"text lookup on a multiselect custom field", []provider.Filter{{Field: "cf_colors", Operator: "iregex", Value: "^r"}}},
-		{"lookup on a type it doesn't model", []provider.Filter{{Field: "cf_peers", Operator: "gte", Value: "1"}}},
-		{"blank row beside a known filter", []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}, {Field: "tennant", Value: " "}}},
+		{"plain field", []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}}, false},
+		{"exact spelled out", []provider.Filter{{Field: "parent", Operator: "exact", Value: "10.0.0.0/8"}}, false},
+		{"negation", []provider.Filter{{Field: "tenant", Operator: "n", Value: "acme"}}, false},
+		{"text lookup", []provider.Filter{{Field: "status", Operator: "ic", Value: "act"}}, false},
+		{"is empty", []provider.Filter{{Field: "status", Operator: "empty"}}, false},
+		{"has any value", []provider.Filter{{Field: "status", Operator: "nempty"}}, false},
+		{"lookup outside the editor's list", []provider.Filter{{Field: "tag", Operator: "any", Value: "edge"}}, false},
+		{"number comparison", []provider.Filter{{Field: "mask_length", Operator: "gte", Value: "24"}}, false},
+		{"blank row beside a known filter", []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}, {Field: "tennant", Value: " "}}, false},
+		{"filter added since the schema was read", []provider.Filter{{Field: "vrf_id", Value: "3"}}, true},
+		{"its negation", []provider.Filter{{Field: "vrf_id", Operator: "n", Value: "3"}}, true},
+		{"boolean filter the schema doesn't list", []provider.Filter{{Field: "assigned", Value: "true"}}, true},
+		{"custom field", []provider.Filter{{Field: "cf_owner_ref", Value: "x"}}, true},
+		{"loose text custom field is empty", []provider.Filter{{Field: "cf_owner_ref", Operator: "empty"}}, true},
+		{"loose text custom field has any value", []provider.Filter{{Field: "cf_owner_ref", Operator: "nempty"}}, true},
+		{"exact text custom field, a lookup", []provider.Filter{{Field: "cf_owner_", Operator: "ic", Value: "x"}}, true},
+		{"exact text custom field, a negation", []provider.Filter{{Field: "cf_owner_", Operator: "n", Value: "acme"}}, true},
+		{"custom field name starting with _, a comparison", []provider.Filter{{Field: "cf__legacy", Operator: "gte", Value: "5"}}, true},
+		{"boolean custom field", []provider.Filter{{Field: "cf_flag", Value: "true"}}, true},
+		{"comparison on an integer custom field", []provider.Filter{{Field: "cf_rack_u", Operator: "lt", Value: "4"}}, true},
+		{"negation on an integer custom field", []provider.Filter{{Field: "cf_rack_u", Operator: "n", Value: "3"}}, true},
+		{"negation on a date custom field", []provider.Filter{{Field: "cf_since", Operator: "n", Value: "2026-01-02"}}, true},
+		{"negated lookup on a select custom field", []provider.Filter{{Field: "cf_color", Operator: "nisw", Value: "acme"}}, true},
+		{"regex on a multiselect custom field", []provider.Filter{{Field: "cf_colors", Operator: "iregex", Value: "^r"}}, true},
+		{"exact match on a multiobject custom field", []provider.Filter{{Field: "cf_peers", Value: "3"}}, true},
+		{"custom field the token can't list", []provider.Filter{{Field: "cf_hidden", Value: "x"}}, true},
+		{"its negation too", []provider.Filter{{Field: "cf_hidden", Operator: "n", Value: "acme"}}, true},
+		{"negation NetBox ignores, on a value no address holds", []provider.Filter{{Field: "cf_owner_ref", Operator: "n", Value: "nobody"}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, c := scopeFake{}.start(t)
@@ -244,49 +292,137 @@ func TestResolveScope_SendsFiltersNetBoxLists(t *testing.T) {
 			if n := c.listings.Load(); n != 1 {
 				t.Errorf("the listing ran %d times, want 1", n)
 			}
+			if asked := c.probes.Load() > 0; asked != tc.asked {
+				t.Errorf("NetBox asked = %v, want %v", asked, tc.asked)
+			}
 		})
 	}
 }
 
-// The check only words a refusal NetBox can't give. A schema or custom-field
-// list that can't be read, or a schema that doesn't list the endpoint, can't
-// say a filter is unknown, so the scope is listed as before rather than
-// refused for want of an answer.
-func TestResolveScope_ListsTheScopeWhenItCannotJudgeAFilter(t *testing.T) {
-	for _, tc := range []struct {
-		name                   string
-		schema                 string
-		schemaStatus, cfStatus int
-		probeStatus            int
-		filters                []provider.Filter
-	}{
-		{"schema refused", scopeFilterSchema, http.StatusForbidden, http.StatusOK, 0, []provider.Filter{{Field: "tennant", Value: "acme"}}},
-		{"schema without the endpoint", `{"paths":{"/api/dcim/devices/":{"get":{"parameters":[{"name":"name","in":"query"}]}}}}`, http.StatusOK, http.StatusOK, 0, []provider.Filter{{Field: "tennant", Value: "acme"}}},
-		{"custom-field list and NetBox both refused", scopeFilterSchema, http.StatusOK, http.StatusForbidden, http.StatusForbidden, []provider.Filter{{Field: "cf_owner_reff", Value: "x"}}},
-		{"custom-field list refused, a negation", scopeFilterSchema, http.StatusOK, http.StatusForbidden, http.StatusOK, []provider.Filter{{Field: "cf_hidden", Operator: "n", Value: "x"}}},
+// NetBox's answers are separate requests, not one snapshot: addresses created
+// between them must not read as a filter applied.
+func TestResolveScope_RowsAddedMeanwhileDontHideAnIgnoredFilter(t *testing.T) {
+	for _, f := range []provider.Filter{
+		{Field: "tennant", Value: "acme"},
+		{Field: "cf_flag", Operator: "n", Value: "true"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p, c := scopeFake{schema: tc.schema, schemaStatus: tc.schemaStatus, cfStatus: tc.cfStatus, probeStatus: tc.probeStatus}.start(t)
-			if _, err := p.ResolveScope(context.Background(), tc.filters, []string{"ip"}, 10); err != nil {
-				t.Fatalf("err = %v, want the scope listed unchecked", err)
-			}
-			if n := c.listings.Load(); n != 1 {
-				t.Errorf("the listing ran %d times, want 1", n)
-			}
-		})
+		p, _ := scopeFake{drift: true}.start(t)
+		if _, err := p.ResolveScope(context.Background(), []provider.Filter{f}, []string{"ip"}, 10); provider.Classify(err) == nil {
+			t.Errorf("%s: err = %v, want an unknown-filter refusal", f.Field, err)
+		}
+	}
+}
+
+// The lookups NetBox builds on a custom field have changed between versions:
+// before 4.7.4 a boolean takes none, not even __empty, and before 4.4 the text
+// lookups have no regex. NetBox is asked, so the version doesn't matter.
+func TestResolveScope_AsksAnOlderNetBox(t *testing.T) {
+	older := map[string]fakeFilter{}
+	for k, v := range fakeNetBoxFilters {
+		if k != "cf_flag__empty" && k != "cf_colors__iregex" {
+			older[k] = v
+		}
+	}
+	for _, tc := range []struct {
+		filter provider.Filter
+		param  string
+	}{
+		{provider.Filter{Field: "cf_flag", Operator: "empty"}, "cf_flag__empty"},
+		{provider.Filter{Field: "cf_colors", Operator: "iregex", Value: "^r"}, "cf_colors__iregex"},
+	} {
+		p, _ := scopeFake{filters: older}.start(t)
+		_, err := p.ResolveScope(context.Background(), []provider.Filter{tc.filter}, []string{"ip"}, 10)
+		if u := provider.Classify(err); u == nil || u.Filter != tc.param {
+			t.Errorf("err = %v, want %s refused", err, tc.param)
+		}
+	}
+}
+
+// Without a schema every filter is asked about, so a misspelled one is still
+// refused; when NetBox can't answer either, the scope is listed as before.
+func TestResolveScope_AsksNetBoxWithoutASchema(t *testing.T) {
+	for _, fake := range []scopeFake{
+		{schemaStatus: http.StatusForbidden},
+		{schema: `{"paths":{"/api/dcim/devices/":{"get":{"parameters":[{"name":"name","in":"query"}]}}}}`},
+	} {
+		p, _ := fake.start(t)
+		_, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "tennant", Value: "acme"}}, []string{"ip"}, 10)
+		if u := provider.Classify(err); u == nil || u.Filter != "tennant" {
+			t.Errorf("err = %v, want tennant refused", err)
+		}
+		p, _ = fake.start(t)
+		if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}}, []string{"ip"}, 10); err != nil {
+			t.Errorf("err = %v, want parent listed", err)
+		}
+	}
+	p, c := scopeFake{schemaStatus: http.StatusForbidden, probeStatus: http.StatusForbidden}.start(t)
+	if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "tennant", Value: "acme"}}, []string{"ip"}, 10); err != nil {
+		t.Fatalf("err = %v, want the scope listed unchecked", err)
+	}
+	if n := c.listings.Load(); n != 1 {
+		t.Errorf("the listing ran %d times, want 1", n)
 	}
 }
 
 // A parameter that pages or shapes the response is never a filter, so it is
-// refused even when the schema can't be read.
+// refused even when the schema can't be read, and without asking NetBox.
 func TestResolveScope_RefusesAResponseParamWithoutASchema(t *testing.T) {
 	p, c := scopeFake{schemaStatus: http.StatusForbidden}.start(t)
 	_, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "ordering", Value: "address"}}, []string{"ip"}, 10)
 	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUnknownFilter || u.Filter != "ordering" {
 		t.Fatalf("err = %v, want ordering refused", err)
 	}
-	if n := c.listings.Load(); n != 0 {
-		t.Errorf("the listing ran %d times", n)
+	if n := c.listings.Load() + c.probes.Load(); n != 0 {
+		t.Errorf("NetBox was asked %d times", n)
+	}
+}
+
+// NetBox's answer is kept, so a rule refused on every evaluation asks once. A
+// negation's answer is kept per value.
+func TestResolveScope_KeepsNetBoxsAnswer(t *testing.T) {
+	p, c := scopeFake{}.start(t)
+	for range 3 {
+		if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "tennant", Value: "acme"}}, []string{"ip"}, 10); provider.Classify(err) == nil {
+			t.Fatalf("err = %v, want an unknown-filter refusal", err)
+		}
+	}
+	if n := c.probes.Load(); n != 4 {
+		t.Errorf("NetBox was asked %d times, want 4: three values and the count of every row, once", n)
+	}
+	before := c.probes.Load()
+	for _, v := range []string{"acme", "acme", "nobody"} {
+		_, _ = p.ResolveScope(context.Background(), []provider.Filter{{Field: "cf_owner_ref", Operator: "n", Value: v}}, []string{"ip"}, 10)
+	}
+	if n := c.probes.Load() - before; n != 4 {
+		t.Errorf("NetBox was asked %d times about the negation, want 4: three for acme, once, and one for nobody", n)
+	}
+}
+
+// A NetBox that can't answer lets the filter through, and isn't taken at its
+// word: the next evaluation asks again.
+func TestResolveScope_LetsThroughWhenNetBoxCantSay(t *testing.T) {
+	p, c := scopeFake{probeStatus: http.StatusForbidden}.start(t)
+	for range 2 {
+		if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "tennant", Value: "acme"}}, []string{"ip"}, 10); err != nil {
+			t.Fatalf("err = %v, want the scope listed", err)
+		}
+	}
+	if n := c.listings.Load(); n != 2 {
+		t.Errorf("the listing ran %d times, want 2", n)
+	}
+	if n := c.probes.Load(); n != 2 {
+		t.Errorf("NetBox was asked %d times, want 2: once per evaluation", n)
+	}
+}
+
+// With no addresses at all an ignored filter widens nothing, so nothing is
+// refused.
+func TestResolveScope_EmptyTableRefusesNothing(t *testing.T) {
+	p, _ := scopeFake{empty: true}.start(t)
+	for _, f := range []provider.Filter{{Field: "tennant", Value: "acme"}, {Field: "tennant", Operator: "n", Value: "acme"}} {
+		if _, err := p.ResolveScope(context.Background(), []provider.Filter{f}, []string{"ip"}, 10); err != nil {
+			t.Errorf("err = %v, want the empty scope listed", err)
+		}
 	}
 }
 
@@ -316,137 +452,19 @@ func TestResolveScope_FailedSchemaReadIsNotRepeatedEachQuery(t *testing.T) {
 	}
 }
 
-// The custom-field list is cached, so a field an admin has just assigned to IP
-// addresses, or switched to exact matching, reads as one NetBox wouldn't
-// filter. Before refusing on that, a list at least customFieldsRetryTTL old is
-// read again, as a missing name is.
-func TestResolveScope_RereadsTheCustomFieldsBeforeRefusing(t *testing.T) {
-	var assigned atomic.Bool
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/schema/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(scopeFilterSchema)) })
-	mux.HandleFunc("/api/extras/custom-fields/", func(w http.ResponseWriter, _ *http.Request) {
-		model := "dcim.device"
-		if assigned.Load() {
-			model = "ipam.ipaddress"
-		}
-		_, _ = fmt.Fprintf(w, `{"count":1,"next":null,"results":[{"id":1,"name":"site_code","type":{"value":"text"},"filter_logic":{"value":"exact"},"object_types":[%q]}]}`, model)
-	})
-	mux.HandleFunc("/api/ipam/ip-addresses/", fakeAddressListing(func(param, _ string) bool {
-		return param == "cf_site_code" && assigned.Load()
-	}))
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
-	p.namesWaitOverride, p.customFieldsWaitOverride = 2*time.Second, 2*time.Second
-	filters := []provider.Filter{{Field: "cf_site_code", Value: "LON"}}
-
-	if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); provider.Classify(err) == nil {
-		t.Fatalf("err = %v, want a refusal while the field is on devices only", err)
+// The failed schema read the scope check remembers is the scope check's: the
+// editor and the other schema readers read it again, as they always have.
+func TestResolveScope_FailedSchemaReadHoldsOffOnlyTheScopeCheck(t *testing.T) {
+	p, c := scopeFake{schemaStatus: http.StatusInternalServerError}.start(t)
+	if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}}, []string{"ip"}, 10); err != nil {
+		t.Fatal(err)
 	}
-	assigned.Store(true)
-	// Within customFieldsRetryTTL of the read, the cached answer stands, and
-	// so does NetBox's answer to the probe that confirmed it (cacheTTL).
-	if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); provider.Classify(err) == nil {
-		t.Fatalf("err = %v, want the cached refusal inside the retry window", err)
+	first := c.schemaReads.Load()
+	if _, err := p.schema(context.Background()); err == nil {
+		t.Fatal("schema() = nil error, want the failed read")
 	}
-	ageIndex(t, p)
-	if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); err != nil {
-		t.Fatalf("err = %v, want the scope listed once the list is read again", err)
-	}
-}
-
-// The schema and the custom-field list are cached, and the list holds only
-// what the token may see, so either can call a parameter unknown that NetBox
-// applies. Before refusing, the check asks NetBox: an ignored parameter
-// answers every row whatever its value, and one NetBox applies doesn't, for a
-// value no row holds or, for a boolean filter that drops one it can't read,
-// for true or false. A negated lookup is asked in its positive form, since on
-// a value no row holds it matches every row by design.
-func TestResolveScope_AsksNetBoxBeforeRefusing(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		filters []provider.Filter
-	}{
-		{"parameter added since the schema was read", []provider.Filter{{Field: "vrf_id", Value: "3"}}},
-		{"its negation", []provider.Filter{{Field: "vrf_id", Operator: "n", Value: "3"}}},
-		{"custom field the token can't see", []provider.Filter{{Field: "cf_hidden", Value: "x"}}},
-		{"boolean filter", []provider.Filter{{Field: "assigned", Value: "true"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p, c := scopeFake{}.start(t)
-			if _, err := p.ResolveScope(context.Background(), tc.filters, []string{"ip"}, 10); err != nil {
-				t.Fatalf("err = %v, want the scope listed: NetBox applies it", err)
-			}
-			if n := c.listings.Load(); n != 1 {
-				t.Errorf("the listing ran %d times, want 1", n)
-			}
-		})
-	}
-}
-
-// With no addresses at all, an ignored parameter and an applied one answer
-// alike, so nothing is refused; the scope is empty either way.
-func TestResolveScope_EmptyTableRefusesNothing(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/schema/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(scopeFilterSchema)) })
-	mux.HandleFunc("/api/ipam/ip-addresses/", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"count":0,"next":null,"results":[]}`))
-	})
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
-	p.namesWaitOverride = 2 * time.Second
-	if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "tennant", Value: "acme"}}, []string{"ip"}, 10); err != nil {
-		t.Fatalf("err = %v, want the empty scope listed", err)
-	}
-}
-
-// NetBox's answer is kept, so a rule refused on every evaluation asks once.
-func TestResolveScope_KeepsNetBoxsAnswer(t *testing.T) {
-	p, c := scopeFake{}.start(t)
-	filters := []provider.Filter{{Field: "tennant", Value: "acme"}}
-	for range 3 {
-		if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); provider.Classify(err) == nil {
-			t.Fatalf("err = %v, want an unknown-filter refusal", err)
-		}
-	}
-	if n := c.probes.Load(); n != 4 {
-		t.Errorf("NetBox was asked %d times, want 4: three values and the count of every row, once", n)
-	}
-}
-
-// A NetBox that can't answer the question lets the filter through, and isn't
-// taken at its word: the next evaluation asks again.
-func TestResolveScope_LetsThroughWhenNetBoxCantSay(t *testing.T) {
-	p, c := scopeFake{probeStatus: http.StatusForbidden}.start(t)
-	filters := []provider.Filter{{Field: "tennant", Value: "acme"}}
-	for range 2 {
-		if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); err != nil {
-			t.Fatalf("err = %v, want the scope listed", err)
-		}
-	}
-	if n := c.listings.Load(); n != 2 {
-		t.Errorf("the listing ran %d times, want 2", n)
-	}
-	if n := c.probes.Load(); n != 2 {
-		t.Errorf("NetBox was asked %d times, want 2: once per evaluation", n)
-	}
-}
-
-// A custom-field definition whose filter settings come in a shape the check
-// doesn't expect keeps its name: the filter is judged by name, not refused as
-// a field NetBox doesn't have.
-func TestResolveScope_KeepsAFieldWithFilterSettingsItCantRead(t *testing.T) {
-	p, _ := scopeFake{
-		customFields: `{"count":2,"next":null,"results":[
-			{"id":1,"name":"plain","type":{"value":"text"},"filter_logic":{"value":"exact"},"object_types":["ipam.ipaddress"]},
-			{"id":2,"name":"odd","type":{"value":"text"},"filter_logic":7,"object_types":[{"app_label":"ipam","model":"ipaddress"}]}]}`,
-		applies: func(param, _ string) bool { return param == "cf_odd__n" },
-	}.start(t)
-	// A negation can't be asked, so it stands on the list's word that odd is
-	// a field NetBox filters.
-	if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "cf_odd", Operator: "n", Value: "x"}}, []string{"ip"}, 10); err != nil {
-		t.Fatalf("err = %v, want the scope listed", err)
+	if n := c.schemaReads.Load(); n == first {
+		t.Errorf("schema() answered from the scope check's memory; the schema was read %d times, want more than %d", n, first)
 	}
 }
 
@@ -467,78 +485,5 @@ func TestPositiveParam(t *testing.T) {
 		if pos, neg := positiveParam(tc.key); pos != tc.positive || neg != tc.negated {
 			t.Errorf("positiveParam(%q) = %q, %v, want %q, %v", tc.key, pos, neg, tc.positive, tc.negated)
 		}
-	}
-}
-
-// The lookups NetBox builds on a custom field have changed between versions:
-// before 4.7.4 a boolean takes none, not even __empty, and before 4.4 the text
-// lookups have no regex. So NetBox is asked about any lookup that isn't a
-// negation, even one the list's type allows.
-func TestResolveScope_AsksNetBoxAboutALookupTheListAllows(t *testing.T) {
-	older := func(param, value string) bool {
-		return param != "cf_flag__empty" && param != "cf_colors__iregex" && scopeNetBoxApplies(param, value)
-	}
-	for _, tc := range []struct {
-		name   string
-		filter provider.Filter
-		param  string
-	}{
-		{"is empty on a boolean", provider.Filter{Field: "cf_flag", Operator: "empty"}, "cf_flag__empty"},
-		{"regex on a multiselect", provider.Filter{Field: "cf_colors", Operator: "iregex", Value: "^r"}, "cf_colors__iregex"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p, c := scopeFake{applies: older}.start(t)
-			_, err := p.ResolveScope(context.Background(), []provider.Filter{tc.filter}, []string{"ip"}, 10)
-			if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUnknownFilter || u.Filter != tc.param {
-				t.Fatalf("err = %v, want %s refused", err, tc.param)
-			}
-			if n := c.listings.Load(); n != 0 {
-				t.Errorf("the listing ran %d times", n)
-			}
-		})
-	}
-}
-
-// A custom-field list that can't be read leaves NetBox's own answer, so a
-// custom field NetBox ignores is still refused.
-func TestResolveScope_AsksNetBoxWhenTheCustomFieldListCantSay(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		filter  provider.Filter
-		refused string
-	}{
-		{"misspelled field", provider.Filter{Field: "cf_owner_reff", Value: "x"}, "cf_owner_reff"},
-		{"negation of a misspelled field", provider.Filter{Field: "cf_owner_reff", Operator: "n", Value: "x"}, "cf_owner_reff__n"},
-		{"lookup NetBox doesn't build", provider.Filter{Field: "cf_owner_ref", Operator: "ic", Value: "x"}, "cf_owner_ref__ic"},
-		{"field NetBox applies", provider.Filter{Field: "cf_hidden", Value: "x"}, ""},
-		{"negation of a field NetBox applies", provider.Filter{Field: "cf_hidden", Operator: "n", Value: "x"}, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p, _ := scopeFake{cfStatus: http.StatusForbidden}.start(t)
-			_, err := p.ResolveScope(context.Background(), []provider.Filter{tc.filter}, []string{"ip"}, 10)
-			u := provider.Classify(err)
-			switch {
-			case tc.refused == "" && err != nil:
-				t.Fatalf("err = %v, want the scope listed", err)
-			case tc.refused != "" && (u == nil || u.Kind != provider.ErrorKindUnknownFilter || u.Filter != tc.refused):
-				t.Fatalf("err = %v, want %s refused", err, tc.refused)
-			}
-		})
-	}
-}
-
-// The failed schema read the scope check remembers is the scope check's: the
-// editor and the other schema readers read it again, as they always have.
-func TestResolveScope_FailedSchemaReadHoldsOffOnlyTheScopeCheck(t *testing.T) {
-	p, c := scopeFake{schemaStatus: http.StatusInternalServerError}.start(t)
-	if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}}, []string{"ip"}, 10); err != nil {
-		t.Fatal(err)
-	}
-	first := c.schemaReads.Load()
-	if _, err := p.schema(context.Background()); err == nil {
-		t.Fatal("schema() = nil error, want the failed read")
-	}
-	if n := c.schemaReads.Load(); n == first {
-		t.Errorf("schema() answered from the scope check's memory; the schema was read %d times, want more than %d", n, first)
 	}
 }

@@ -544,38 +544,21 @@ func (p *Provider) checkChangedFields(ctx context.Context, fields []string) erro
 // wait, unreadable, cut short by the walk's ceiling, or kept because a reread
 // failed) can't say a name is missing, so the check is skipped.
 func (p *Provider) checkCustomFieldNames(ctx context.Context, names []string) error {
-	if name, ok := p.unknownCustomField(ctx, names); ok {
-		return &AnnotationError{Reason: provider.AnnotationReasonUnknownCustomField, Value: logSafe(name)}
-	}
-	return nil
-}
-
-// unknownCustomField is the first of names (each cf_<name>) that isn't one of
-// this NetBox's custom fields, judged as checkCustomFieldNames describes. ok is
-// false when every name is known or the list can't say.
-func (p *Provider) unknownCustomField(ctx context.Context, names []string) (string, bool) {
-	missing := func(index customFieldIndex) int {
-		return slices.IndexFunc(names, func(n string) bool { return !index.knows(n) })
-	}
-	index, ok := p.customFieldList(ctx, func(index customFieldIndex) bool { return missing(index) >= 0 })
-	if i := missing(index); ok && i >= 0 {
-		return names[i], true
-	}
-	return "", false
-}
-
-// customFieldList is the custom-field list to judge custom fields against,
-// read again first when reread says the cached one would refuse something and
-// it is at least customFieldsRetryTTL old, as checkCustomFieldNames describes.
-// ok is false when the list isn't complete and so can't say.
-func (p *Provider) customFieldList(ctx context.Context, reread func(customFieldIndex) bool) (customFieldIndex, bool) {
 	ctx, cancel := context.WithTimeout(ctx, p.customFieldsWait())
 	defer cancel()
 	index := p.customFieldTypes(ctx)
-	if index.complete() && time.Since(index.fetchedAt) >= customFieldsRetryTTL && reread(index) {
+	// Reads index when called, so after a reread it asks the new list.
+	missing := func(n string) bool { return !index.knows(n) }
+	if index.complete() && time.Since(index.fetchedAt) >= customFieldsRetryTTL && slices.ContainsFunc(names, missing) {
 		index = p.refreshCustomFieldTypes(ctx, index)
 	}
-	return index, index.complete()
+	if !index.complete() {
+		return nil
+	}
+	if i := slices.IndexFunc(names, missing); i >= 0 {
+		return &AnnotationError{Reason: provider.AnnotationReasonUnknownCustomField, Value: logSafe(names[i])}
+	}
+	return nil
 }
 
 // checkSchemaFields refuses a name no object type in the cached schema has. The

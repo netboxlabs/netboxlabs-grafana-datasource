@@ -79,11 +79,7 @@ type customFieldTypesEntry struct {
 	// which DERIVED columns the field can produce (see suffixDerivable). The
 	// distinction is what lets an unfamiliar cf_* column trigger
 	// a refresh without a Text column doing the same on every query.
-	known map[string]string
-	// filters is what decides whether NetBox filters an object type on each
-	// field the fetch returned (customFieldFilter), by cf_<name>. A field a
-	// by-name lookup added isn't in it.
-	filters   map[string]customFieldFilter
+	known     map[string]string
 	ok        bool // the fetch succeeded; false is a cached failure
 	fetchedAt time.Time
 	expiry    time.Time
@@ -101,9 +97,8 @@ type customFieldTypesEntry struct {
 
 // customFieldIndex is what a caller gets from customFieldTypes.
 type customFieldIndex struct {
-	types   map[string]provider.FieldType
-	known   map[string]string
-	filters map[string]customFieldFilter
+	types map[string]provider.FieldType
+	known map[string]string
 	// settled reports whether this is an answer (a populated index, or a
 	// failure NetBox actually gave, either of which the cache now holds) or
 	// the stand-in a caller gets when the fetch is still in flight past its
@@ -131,36 +126,7 @@ func (e customFieldTypesEntry) index() customFieldIndex {
 	// cached from this entry would keep its string fallback past the retry
 	// that resolves it. Every reader sees that, not just the caller that
 	// started the refresh.
-	return customFieldIndex{types: e.types, known: e.known, filters: e.filters, settled: !e.refreshFailed, ok: e.ok, truncated: e.truncated, refreshFailed: e.refreshFailed, fetchedAt: e.fetchedAt, validUntil: e.expiry}
-}
-
-// customFieldFilter is what NetBox's filterset reads of a custom field to
-// decide whether an object type gets a filter on it, and which lookups:
-// the object types the field is assigned to, and its filter logic (loose,
-// exact or disabled). objectTypes is nil when the list didn't say.
-type customFieldFilter struct {
-	objectTypes []string
-	logic       string
-}
-
-// customFieldFilterOf reads a definition's filter_logic ({"value": ...}, as
-// NetBox lists it, or a plain string) and object_types (a list of
-// app_label.model). A shape it doesn't know reads as not said: "" and nil.
-func customFieldFilterOf(logic, objectTypes json.RawMessage) customFieldFilter {
-	var f customFieldFilter
-	var choice struct {
-		Value string `json:"value"`
-	}
-	if json.Unmarshal(logic, &choice) == nil && choice.Value != "" {
-		f.logic = choice.Value
-	} else {
-		_ = json.Unmarshal(logic, &f.logic)
-	}
-	var types []string
-	if json.Unmarshal(objectTypes, &types) == nil {
-		f.objectTypes = types
-	}
-	return f
+	return customFieldIndex{types: e.types, known: e.known, settled: !e.refreshFailed, ok: e.ok, truncated: e.truncated, refreshFailed: e.refreshFailed, fetchedAt: e.fetchedAt, validUntil: e.expiry}
 }
 
 // customFieldsFailureTTL decides how long a failed definition fetch stays
@@ -372,7 +338,6 @@ func (p *Provider) runCustomFieldsFetch(ctx context.Context, branch string, flig
 
 	types := map[string]provider.FieldType{}
 	known := map[string]string{}
-	filters := map[string]customFieldFilter{}
 	ttl := customFieldsTTL
 	rows, total, err := p.fetchRows(fetchCtx, customFieldsEndpoint, url.Values{}, customFieldsLimit)
 	// total is the envelope count, 0 when the source could not report one; a
@@ -404,10 +369,6 @@ func (p *Provider) runCustomFieldsFetch(ctx context.Context, branch string, flig
 			Type struct {
 				Value string `json:"value"`
 			} `json:"type"`
-			// Raw, so a shape this doesn't expect costs only the filter
-			// metadata (customFieldFilterOf), not the definition.
-			FilterLogic json.RawMessage `json:"filter_logic"`
-			ObjectTypes json.RawMessage `json:"object_types"`
 		}
 		if derr := json.Unmarshal(raw, &cf); derr != nil || cf.Name == "" {
 			undecodable++
@@ -420,7 +381,6 @@ func (p *Provider) runCustomFieldsFetch(ctx context.Context, branch string, flig
 			continue
 		}
 		known[cfPrefix+cf.Name] = cf.Type.Value
-		filters[cfPrefix+cf.Name] = customFieldFilterOf(cf.FilterLogic, cf.ObjectTypes)
 		if t, ok := customFieldType(cf.Type.Value); ok {
 			types[cfPrefix+cf.Name] = t
 		}
@@ -439,7 +399,7 @@ func (p *Provider) runCustomFieldsFetch(ctx context.Context, branch string, flig
 		p.customFieldsByBranch = map[string]customFieldTypesEntry{}
 	}
 	now := time.Now()
-	entry := customFieldTypesEntry{types: types, known: known, filters: filters, ok: err == nil, truncated: truncated, fetchedAt: now, expiry: now.Add(ttl)}
+	entry := customFieldTypesEntry{types: types, known: known, ok: err == nil, truncated: truncated, fetchedAt: now, expiry: now.Add(ttl)}
 	if err != nil && flight.previous != nil && flight.previous.ok {
 		// A refresh that failed. The index it was replacing is still the
 		// best answer there is; publish it back with its fetch time bumped,

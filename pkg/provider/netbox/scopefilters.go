@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -14,7 +13,7 @@ import (
 )
 
 // checkScopeFilters refuses a filter NetBox would ignore on a scope listing of
-// objectType, whose model (app_label.model) custom fields are assigned to.
+// objectType.
 //
 // NetBox answers a query parameter it doesn't know with 200 and every row (see
 // deviceScopeParam), so a misspelled field, or an operator the field doesn't
@@ -27,133 +26,80 @@ import (
 //
 //   - One that pages or shapes the response (nonFilterParams, startParam) is
 //     refused outright. NetBox takes it, but it narrows nothing.
-//   - Anything but a cf_<name> against the parameters the endpoint declares
-//     in the schema (parseFilterSchema), so a lookup NetBox takes but the
-//     editor doesn't offer passes.
-//   - A cf_<name>, which the schema never lists, as customScopeFilterIgnored
-//     says.
+//   - One the endpoint declares in the schema (parseFilterSchema) is sent: it
+//     is NetBox's own list of what it filters on, lookups the editor doesn't
+//     offer included.
+//   - Anything else is asked about (netBoxIgnores) and refused when NetBox
+//     ignores it. That takes in every cf_<name>, which the schema never lists:
+//     asking NetBox, not reading the custom-field list, holds whatever fields
+//     the token may see and whatever lookups this NetBox version builds. It
+//     also takes in a parameter an upgrade added since the schema was read.
 //
-// A row that sends nothing isn't judged. The schema's refusal comes first,
-// then the custom fields'.
-//
-// The schema and the custom-field list are cached, and the list holds only
-// what the token may see, so either can call a parameter unknown that NetBox
-// applies: one added by an upgrade since the schema was read, a field the
-// token can't list. So a filter they would refuse is refused only once NetBox
-// confirms it ignores it (confirmIgnored). A negation can't be confirmed, and
-// stands on their word when they know the filter it negates: refused for up
-// to customFieldsRetryTTL after an admin makes a custom field filterable,
-// since a list that old is read again first, and up to schemaTTL after an
-// upgrade adds the negation to a filter the schema already had.
+// A row that sends nothing isn't judged. Filters are judged in order, and the
+// first NetBox ignores is refused.
 //
 // The check can only refuse what it can see. A schema not ready within the
 // call's schema budget (budgetedSchema), or one that doesn't list the
-// endpoint, skips the schema's part, and the scope is listed as before: a cold
-// or failing read must not fail a rule that may be right. The schema read
-// carries on past the budget and fills the cache, so the next evaluation is
-// judged; one that fails holds this check off for schemaRetryTTL rather than
-// being asked for again on every evaluation (schemaFailedRecently).
-func (p *Provider) checkScopeFilters(ctx context.Context, objectType, model string, filters []provider.Filter) error {
-	var params []string
-	var custom []customScopeFilter
+// endpoint, leaves every filter to be asked about, and a filter NetBox's
+// answers can't settle is sent: a cold or failing read must not fail a rule
+// that may be right. The schema read carries on past the budget and fills the
+// cache, so the next evaluation is judged by it; one that fails holds the
+// check off it for schemaRetryTTL rather than being asked for again on every
+// evaluation (schemaFailedRecently).
+func (p *Provider) checkScopeFilters(ctx context.Context, objectType string, filters []provider.Filter) error {
+	type param struct {
+		key    string
+		values []string
+	}
+	var params []param
+	var named bool
 	for _, f := range filters {
-		key, _, ok := filterParam(f)
+		key, values, ok := filterParam(f)
 		if !ok {
 			continue
 		}
 		if nonFilterParams[key] || key == startParam {
 			return &unknownFilterError{objectType: objectType, param: key}
 		}
-		if strings.HasPrefix(key, cfPrefix) {
-			custom = append(custom, splitCustomFieldParam(key))
-			continue
-		}
-		params = append(params, key)
+		params = append(params, param{key, values})
+		named = named || !strings.HasPrefix(key, cfPrefix)
 	}
-	if len(params) > 0 && !p.schemaFailedRecently(ctx) {
-		entry, err := p.budgetedSchema(ctx)
-		if declared := entry.params[objectType]; err == nil && len(declared) > 0 {
-			for _, k := range params {
-				if !declared[k] && p.confirmIgnored(ctx, objectType, k, func(pos string) bool { return declared[pos] }) {
-					return &unknownFilterError{objectType: objectType, param: k}
-				}
-			}
+	var declared map[string]bool
+	if named && !p.schemaFailedRecently(ctx) {
+		if entry, err := p.budgetedSchema(ctx); err == nil {
+			declared = entry.params[objectType]
 		}
 	}
-	if len(custom) > 0 {
-		// A field assigned to model or given exact matching since the list
-		// was read looks unfilterable: a list old enough is read again before
-		// that refuses anything, as a missing name is.
-		index, ok := p.customFieldList(ctx, func(index customFieldIndex) bool {
-			return slices.ContainsFunc(custom, func(c customScopeFilter) bool { return !customFieldScopeFilter(index, c, model) })
-		})
-		for _, c := range custom {
-			if p.customScopeFilterIgnored(ctx, objectType, model, index, ok, c) {
-				return &unknownFilterError{objectType: objectType, param: c.key}
-			}
+	for _, q := range params {
+		if !declared[q.key] && p.netBoxIgnores(ctx, objectType, q.key, q.values) {
+			return &unknownFilterError{objectType: objectType, param: q.key}
 		}
 	}
 	return nil
 }
 
-// customScopeFilterIgnored reports whether to refuse the custom-field filter
-// c, given the custom-field list (index, complete when listed is true).
-//
-// The list says which fields NetBox filters (customFieldScopeFilter), and an
-// exact match on one it filters is sent as it is. The lookups NetBox builds on
-// a field have changed between versions (before 4.7.4 a boolean takes none, not
-// even __empty, and before 4.4 text has no regex), so any other lookup is
-// confirmed with NetBox, as is anything the list would refuse or a list that
-// can't say (confirmIgnored). A negation can't be confirmed: one the list
-// allows is sent, since NetBox has built the same negations on each kind of
-// field in every version since 4.2.
-func (p *Provider) customScopeFilterIgnored(ctx context.Context, objectType, model string, index customFieldIndex, listed bool, c customScopeFilter) bool {
-	_, negated := negatedLookups[c.lookup]
-	if listed && customFieldScopeFilter(index, c, model) && (c.lookup == "" || negated) {
-		return false
-	}
-	known := listed && index.knows(c.column)
-	return p.confirmIgnored(ctx, objectType, c.key, func(string) bool { return known })
-}
-
-// probeValue is a filter value no NetBox row holds (netBoxIgnores).
+// probeValue is a filter value no NetBox row holds (positiveIgnored).
 const probeValue = "gfds-probe-7c1e9a"
 
 // negatedLookups maps each negated lookup NetBox builds to its positive form,
 // "" for an exact match. NetBox builds both from one lookup map.
 var negatedLookups = map[string]string{"n": "", "nic": "ic", "nie": "ie", "nisw": "isw", "niew": "iew"}
 
-// confirmIgnored reports whether to refuse key, by asking NetBox
-// (netBoxIgnores). A negated lookup can't be asked: on a value no row holds it
-// matches every row whether NetBox applies it or not. So when the cached
-// source (the schema, the custom-field list) knows the filter it negates
-// (knows, given that filter's parameter), the source's word that NetBox
-// ignores key stands; otherwise that filter is asked, and the negation is
-// refused when NetBox ignores it.
-func (p *Provider) confirmIgnored(ctx context.Context, objectType, key string, knows func(positive string) bool) bool {
-	positive, negated := positiveParam(key)
-	if negated && knows(positive) {
-		return true
-	}
-	return p.netBoxIgnores(ctx, objectType, positive)
-}
-
-// netBoxIgnores asks NetBox whether it ignores the query parameter key on
-// objectType's list endpoint.
+// netBoxIgnores asks NetBox whether it ignores the parameter key, sent with
+// values, on objectType's list endpoint: positiveIgnored, or negationIgnored
+// for a negated lookup. Each request is one brief row, read for its count.
 //
-// NetBox answers a parameter it ignores with every row, whatever the value. So
-// key is sent with a value no row holds, then with true and with false, one
-// brief row each: a filter NetBox applies answers 400 (it validates the
-// value), or no rows, or for a boolean filter, which drops a value it can't
-// read, a different count on true or false. Three equal counts are compared
-// with the count of every row: equal, NetBox ignores key.
-//
-// Only that is an ignore. A failed request or a context that ends can't say,
-// and the filter is let through. A settled answer is kept for cacheTTL per
-// branch, so a rule refused on every evaluation doesn't ask again each time.
-func (p *Provider) netBoxIgnores(ctx context.Context, objectType, key string) bool {
+// Only answers that settle it refuse anything. A failed request or a context
+// that ends can't say, and the filter is sent. A settled answer is kept for
+// cacheTTL per branch (a negation's per value too), so a rule refused on every
+// evaluation doesn't ask again each time.
+func (p *Provider) netBoxIgnores(ctx context.Context, objectType, key string, values []string) bool {
 	ctx, branch := p.client.pinBranch(ctx)
+	positive, negated := positiveParam(key)
 	cacheKey := branch + "\x00" + objectType + "\x00" + key
+	if negated {
+		cacheKey += "\x00" + strings.Join(values, "\x00")
+	}
 	p.mu.Lock()
 	if v, ok := p.ignoredParams[cacheKey]; ok && time.Now().Before(v.until) {
 		p.mu.Unlock()
@@ -161,7 +107,12 @@ func (p *Provider) netBoxIgnores(ctx context.Context, objectType, key string) bo
 	}
 	p.mu.Unlock()
 
-	ignored, settled := p.probeIgnored(ctx, objectType, key)
+	var ignored, settled bool
+	if negated {
+		ignored, settled = p.negationIgnored(ctx, objectType, key, positive, values)
+	} else {
+		ignored, settled = p.positiveIgnored(ctx, objectType, key)
+	}
 	if settled {
 		p.mu.Lock()
 		if p.ignoredParams == nil {
@@ -180,142 +131,116 @@ type ignoredParam struct {
 	until   time.Time
 }
 
-// probeIgnored is netBoxIgnores' requests. settled is false when they can't
-// say.
-func (p *Provider) probeIgnored(ctx context.Context, objectType, key string) (ignored, settled bool) {
-	count := func(q url.Values) (n int, applied, ok bool) {
-		q.Set("brief", "true")
-		res, err := p.fetchList(ctx, objectType, q, 1, false)
-		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest {
-			return 0, true, true
-		}
-		if err != nil || !res.totalKnown {
-			return 0, false, false
-		}
-		return res.total, false, true
-	}
-	seen := -1
+// positiveIgnored reports whether NetBox ignores key, a parameter that isn't
+// a negation, and whether its answers settle it.
+//
+// NetBox answers a parameter it ignores with every row, whatever the value.
+// One it applies answers a value no row holds (probeValue) with 400, as it
+// validates the value, or with no rows; and a boolean filter, which drops a
+// value it can't read, answers true or false with at most half the rows,
+// since the two split them. So key is sent with probeValue, true and false in
+// turn, and NetBox ignores it when each answer is more than half of every row.
+// Half, not all: the requests aren't one snapshot, and rows added or removed
+// between them mustn't read as a filter applied. An empty table settles it as
+// applied; an ignored filter widens nothing there.
+func (p *Provider) positiveIgnored(ctx context.Context, objectType, key string) (ignored, settled bool) {
+	total := -1
 	for _, v := range []string{probeValue, "true", "false"} {
-		n, applied, ok := count(url.Values{key: {v}})
-		switch {
-		case !ok:
+		n, invalid, ok := p.probeCount(ctx, objectType, url.Values{key: {v}})
+		if !ok {
 			return false, false
-		case applied || n == 0 || (seen >= 0 && n != seen):
+		}
+		if invalid || n == 0 {
 			return false, true
 		}
-		seen = n
+		if total < 0 {
+			var bad bool
+			if total, bad, ok = p.probeCount(ctx, objectType, url.Values{}); !ok || bad {
+				return false, false
+			}
+		}
+		if 2*n <= total {
+			return false, true
+		}
 	}
-	total, _, ok := count(url.Values{})
+	return true, true
+}
+
+// negationIgnored reports whether NetBox ignores key, a negated lookup sent
+// with values, whose positive form is positive, and whether its answers
+// settle it.
+//
+// A negation can't be asked as positiveIgnored asks: on a value no row holds
+// it answers every row whether NetBox applies it or not. So it is asked with
+// its own values. The positive form is sent first: when no row matches it,
+// the negation excludes nothing, and sent as it is it narrows nothing NetBox
+// would have narrowed (settled, until the rows may have changed). Otherwise
+// the negation is sent, right after the count of every row: applied, it drops
+// the m rows the positive matched; ignored, it answers every row. So NetBox
+// ignores it when its answer is nearer every row than every row less m. A
+// value the positive form refuses (400) can't say.
+func (p *Provider) negationIgnored(ctx context.Context, objectType, key, positive string, values []string) (ignored, settled bool) {
+	m, invalid, ok := p.probeCount(ctx, objectType, url.Values{positive: values})
+	if !ok || invalid {
+		return false, false
+	}
+	if m == 0 {
+		return false, true
+	}
+	total, invalid, ok := p.probeCount(ctx, objectType, url.Values{})
+	if !ok || invalid {
+		return false, false
+	}
+	c, invalid, ok := p.probeCount(ctx, objectType, url.Values{key: values})
 	if !ok {
 		return false, false
 	}
-	return seen == total, true
+	if invalid {
+		return false, true
+	}
+	return 2*c > 2*total-m, true
+}
+
+// probeCount is the count NetBox answers for q on objectType's list endpoint,
+// asking for one brief row. invalid reports a 400, NetBox refusing a value;
+// ok is false when the answer is no count at all.
+func (p *Provider) probeCount(ctx context.Context, objectType string, q url.Values) (n int, invalid, ok bool) {
+	q.Set("brief", "true")
+	res, err := p.fetchList(ctx, objectType, q, 1, false)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest {
+		return 0, true, true
+	}
+	if err != nil || !res.totalKnown {
+		return 0, false, false
+	}
+	return res.total, false, true
 }
 
 // positiveParam is key with a negated lookup (negatedLookups) turned into its
 // positive form, and negated true; otherwise key itself. A cf_ parameter is
-// split as splitCustomFieldParam does.
+// split at its last "__": NetBox doesn't allow "__" inside a custom field's
+// name, and no lookup has one, so the last is the lookup's, even when the
+// name starts or ends with "_" (cf__legacy__n, cf_owner___n). One inside
+// "cf_" itself is the name's.
 func positiveParam(key string) (positive string, negated bool) {
-	base, lookup := key, ""
-	if strings.HasPrefix(key, cfPrefix) {
-		c := splitCustomFieldParam(key)
-		base, lookup = c.column, c.lookup
-	} else if i := strings.LastIndex(key, "__"); i >= 0 {
-		base, lookup = key[:i], key[i+2:]
+	i := strings.LastIndex(key, "__")
+	if i < 0 || (strings.HasPrefix(key, cfPrefix) && i < len(cfPrefix)) {
+		return key, false
 	}
-	pos, ok := negatedLookups[lookup]
+	pos, ok := negatedLookups[key[i+2:]]
 	switch {
 	case !ok:
 		return key, false
 	case pos == "":
-		return base, true
+		return key[:i], true
 	default:
-		return base + "__" + pos, true
+		return key[:i] + "__" + pos, true
 	}
 }
 
-// customScopeFilter is a cf_ parameter split into the custom field's column
-// (cf_<name>) and the lookup after it, "" for an exact match.
-type customScopeFilter struct{ key, column, lookup string }
-
-// splitCustomFieldParam splits a cf_ parameter at its last "__". NetBox
-// doesn't allow "__" inside a custom field's name, and no lookup has one, so
-// the last is the lookup's, even when the name starts or ends with "_"
-// (cf__legacy__gte, cf_owner___ic). One inside "cf_" itself is the name's.
-func splitCustomFieldParam(key string) customScopeFilter {
-	if i := strings.LastIndex(key, "__"); i >= len(cfPrefix) {
-		return customScopeFilter{key: key, column: key[:i], lookup: key[i+2:]}
-	}
-	return customScopeFilter{key: key, column: key}
-}
-
-// customFieldScopeFilter reports whether NetBox's filterset for model has the
-// custom-field parameter c, as NetBox 4.7.7 builds them (NetBoxModelFilterSet
-// and CustomField.to_filter, read there, and every kind of field below but
-// object measured there): a field it doesn't have isn't there; nor is one not
-// assigned to model, one with filtering disabled, or a JSON one, which NetBox
-// can't filter. __empty is never refused. Other lookups follow
-// customFieldLookups. A field the list doesn't place on any object type is
-// judged by name only. Older NetBox builds fewer lookups; see
-// customScopeFilterIgnored.
-func customFieldScopeFilter(index customFieldIndex, c customScopeFilter, model string) bool {
-	if !index.knows(c.column) {
-		return false
-	}
-	typ := index.known[c.column]
-	f := index.filters[c.column]
-	if f.objectTypes != nil && !slices.Contains(f.objectTypes, model) {
-		return false
-	}
-	if f.logic == "disabled" || typ == "json" {
-		return false
-	}
-	if c.lookup == "" || c.lookup == "empty" {
-		return true
-	}
-	lookups, judged := customFieldLookups(typ, f.logic)
-	return !judged || lookups[c.lookup]
-}
-
-// The lookups NetBox adds to a custom-field filter, by the filter's kind
-// (FILTER_NUMERIC_BASED_LOOKUP_MAP and FILTER_CHAR_BASED_LOOKUP_MAP; a
-// multiselect's array map has the char map's names), as read on NetBox 4.7.7.
-var (
-	numericCustomFieldLookups = map[string]bool{"n": true, "lt": true, "lte": true, "gt": true, "gte": true, "empty": true}
-	charCustomFieldLookups    = map[string]bool{
-		"n": true, "ic": true, "nic": true, "ie": true, "nie": true, "isw": true, "nisw": true,
-		"iew": true, "niew": true, "regex": true, "iregex": true, "empty": true,
-	}
-	emptyCustomFieldLookups = map[string]bool{"empty": true}
-)
-
-// customFieldLookups is the set of lookups NetBox builds for a custom field of
-// typ with filter logic, and whether typ is one this knows. A number, date or
-// object takes the numeric lookups, and a select, multiselect, or text, long
-// text or URL with exact logic the char ones. Loose text matches with a
-// contains, which NetBox doesn't extend, and a boolean takes no lookup, so
-// both take only __empty. A type not here (multiobject, one NetBox adds
-// later) isn't judged.
-func customFieldLookups(typ, logic string) (map[string]bool, bool) {
-	switch typ {
-	case "integer", "decimal", "date", "datetime", "object":
-		return numericCustomFieldLookups, true
-	case "text", "longtext", "url":
-		if logic == "loose" {
-			return emptyCustomFieldLookups, true
-		}
-		return charCustomFieldLookups, true
-	case "select", "multiselect":
-		return charCustomFieldLookups, true
-	case "boolean":
-		return emptyCustomFieldLookups, true
-	}
-	return nil, false
-}
-
-// unknownFilterError is a filter NetBox doesn't list for the object type,
-// refused before it was sent (checkScopeFilters).
+// unknownFilterError is a filter NetBox ignores on the object type, refused
+// before it was sent (checkScopeFilters).
 type unknownFilterError struct{ objectType, param string }
 
 func (e *unknownFilterError) Error() string {

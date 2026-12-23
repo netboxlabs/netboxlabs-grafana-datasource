@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A NetBox scope refuses a filter NetBox doesn't know.** NetBox ignores one
+  and returns every address, so a misspelled filter in an alert rule widened the
+  scope to the whole address table. The query now fails, naming the filter.
+
 ## 1.2.0 (2026-12-21)
 
 - **Topology edges name the interface at each end.** Four new columns

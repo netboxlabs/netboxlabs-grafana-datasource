@@ -60,6 +60,14 @@ in the scope, so it would alert on an incomplete result. Raise the row limit
   typo'd prefix, a tenant with no addresses) is not truncation, so the rule
   runs — and with the `WHERE IPS.ip IS NULL` form above it then fires for every
   metric row. Check the scope in a panel first.
+- **A filter NetBox doesn't know fails the query.** NetBox ignores a filter it
+  doesn't recognise and answers with every address, so a misspelled field
+  (`tennant`), or an operator the field doesn't take (`tenant` has no _is
+  empty_), would widen the scope instead of narrowing it. The query fails
+  instead, naming the filter as NetBox would get it (`tenant__empty`). Filters
+  are checked against NetBox's API schema, and `cf_` filters against the
+  custom-field names; if either can't be read within two seconds, the scope
+  runs unchecked.
 - **Cost is per evaluation.** The scope is listed and enriched on every
   evaluation. Select only the context columns the rule uses: the device hop runs
   only when a `device_*` column other than `device_id`, or `is_primary_ip`, is selected, and

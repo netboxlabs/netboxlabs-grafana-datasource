@@ -27,29 +27,49 @@ func FiltersNarrow(filters []provider.Filter) bool {
 func buildFilterValues(filters []provider.Filter) url.Values {
 	q := url.Values{}
 	for _, f := range filters {
-		if f.Field == "" {
+		key, values, ok := filterParam(f)
+		if !ok {
 			continue
 		}
 		// __empty is a BooleanFilter: "empty" asks for true, "nempty" ("has any
 		// value") asks for false. Set (not Add) because repeated __empty params
 		// resolve to the last one — two empty-family rows on one field are a
 		// conflict the editor flags rather than something to encode twice.
-		if f.Operator == "empty" || f.Operator == "nempty" {
-			q.Set(f.Field+"__empty", strconv.FormatBool(f.Operator == "empty"))
+		if isEmptyFamily(f.Operator) {
+			q.Set(key, values[0])
 			continue
 		}
-		key := f.Field
-		if f.Operator != "" && f.Operator != "exact" {
-			key = f.Field + "__" + f.Operator
-		}
-		for _, v := range strings.Split(f.Value, ",") {
-			if v = strings.TrimSpace(v); v != "" {
-				q.Add(key, v)
-			}
+		for _, v := range values {
+			q.Add(key, v)
 		}
 	}
 	return q
 }
+
+// filterParam is the query parameter one filter row is sent as, and its
+// values: field, or field__<operator>, with each non-blank value of a CSV;
+// field__empty with true or false for the empty family, which needs no value.
+// ok is false for a row that sends nothing: no field, or no value left.
+func filterParam(f provider.Filter) (key string, values []string, ok bool) {
+	if f.Field == "" {
+		return "", nil, false
+	}
+	if isEmptyFamily(f.Operator) {
+		return f.Field + "__empty", []string{strconv.FormatBool(f.Operator == "empty")}, true
+	}
+	key = f.Field
+	if f.Operator != "" && f.Operator != "exact" {
+		key = f.Field + "__" + f.Operator
+	}
+	for _, v := range strings.Split(f.Value, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			values = append(values, v)
+		}
+	}
+	return key, values, len(values) > 0
+}
+
+func isEmptyFamily(op string) bool { return op == "empty" || op == "nempty" }
 
 // Topology returns devices as nodes and inter-device links as edges: logical
 // cable paths (default — patch panels and circuits resolve to the far device)

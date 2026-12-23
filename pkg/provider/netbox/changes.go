@@ -544,6 +544,16 @@ func (p *Provider) checkChangedFields(ctx context.Context, fields []string) erro
 // wait, unreadable, cut short by the walk's ceiling, or kept because a reread
 // failed) can't say a name is missing, so the check is skipped.
 func (p *Provider) checkCustomFieldNames(ctx context.Context, names []string) error {
+	if name, ok := p.unknownCustomField(ctx, names); ok {
+		return &AnnotationError{Reason: provider.AnnotationReasonUnknownCustomField, Value: logSafe(name)}
+	}
+	return nil
+}
+
+// unknownCustomField is the first of names (each cf_<name>) that isn't one of
+// this NetBox's custom fields, judged as checkCustomFieldNames describes. ok is
+// false when every name is known or the list can't say.
+func (p *Provider) unknownCustomField(ctx context.Context, names []string) (string, bool) {
 	ctx, cancel := context.WithTimeout(ctx, p.customFieldsWait())
 	defer cancel()
 	index := p.customFieldTypes(ctx)
@@ -553,12 +563,12 @@ func (p *Provider) checkCustomFieldNames(ctx context.Context, names []string) er
 		index = p.refreshCustomFieldTypes(ctx, index)
 	}
 	if !index.complete() {
-		return nil
+		return "", false
 	}
 	if i := slices.IndexFunc(names, missing); i >= 0 {
-		return &AnnotationError{Reason: provider.AnnotationReasonUnknownCustomField, Value: logSafe(names[i])}
+		return names[i], true
 	}
-	return nil
+	return "", false
 }
 
 // checkSchemaFields refuses a name no object type in the cached schema has. The

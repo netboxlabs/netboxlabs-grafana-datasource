@@ -1680,10 +1680,17 @@ func (p *Provider) ResolveIPs(ctx context.Context, ips []string, fields []string
 // A failed listing is an error, not a degraded result. On the list path a failed
 // batch blanks its own IPs and the rest of the table stands; here the listing is
 // the row set, and there is nothing to stand.
+//
+// A filter NetBox would ignore is refused before the listing (checkScopeFilters):
+// it would widen the scope, not narrow it.
 func (p *Provider) ResolveScope(ctx context.Context, filters []provider.Filter, fields []string, limit int) (*provider.Result, error) {
 	// One branch for every request and cache key this call makes (pinBranch).
 	ctx, _ = p.client.pinBranch(ctx)
 	fields, limit = normalizeIPEnrichArgs(fields, limit)
+
+	if err := p.checkScopeFilters(ctx, "ipam/ip-addresses", filters); err != nil {
+		return nil, err
+	}
 
 	raws, total, err := p.fetchRows(ctx, "ipam/ip-addresses", buildFilterValues(filters), limit)
 	if err != nil {

@@ -925,6 +925,9 @@ func queryErrorMessage(err error, viaProxy bool) string {
 		case provider.ErrorKindTooManyIDs:
 			return fmt.Sprintf("This query filters on %s ids, more than the %s one query reads. Filter on fewer ids, or on another field.",
 				thousands(u.IDs), thousands(u.MaxIDs))
+		case provider.ErrorKindUnknownFilter:
+			return fmt.Sprintf("NetBox has no filter %q on %s. It would ignore it, and the scope would take in addresses the filter was meant to leave out. Check the field name and operator.",
+				boundDetail(u.Filter), boundDetail(u.ObjectType))
 		case provider.ErrorKindAnnotation:
 			return annotationErrorMessage(u)
 		}
@@ -1048,7 +1051,7 @@ func queryErrorStatus(err error) backend.Status {
 		case u.Kind == provider.ErrorKindAnnotation && u.AnnotationReason == provider.AnnotationReasonObjectTypesUnreadable:
 			return backend.StatusInternal
 		case u.Kind == provider.ErrorKindUnknownObjectType, u.Kind == provider.ErrorKindAnnotation, u.Kind == provider.ErrorKindIDFilterIgnored,
-			u.Kind == provider.ErrorKindTooManyIDs:
+			u.Kind == provider.ErrorKindTooManyIDs, u.Kind == provider.ErrorKindUnknownFilter:
 			return backend.StatusBadRequest
 		}
 	}

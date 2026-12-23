@@ -190,8 +190,11 @@ type objectTypeFlight struct {
 // FieldValues) come from the same document, so they share a fetch and a TTL.
 type schemaCacheEntry struct {
 	filters map[string][]provider.FilterField
-	dims    dimIndex
-	expiry  time.Time
+	// params is every query parameter each list endpoint declares, by object
+	// type (parseFilterSchema).
+	params map[string]map[string]bool
+	dims   dimIndex
+	expiry time.Time
 }
 
 type fieldsCacheEntry struct {
@@ -1495,7 +1498,7 @@ func (p *Provider) fetchSchema(ctx context.Context) (schemaCacheEntry, error) {
 	if err != nil {
 		return schemaCacheEntry{}, fmt.Errorf("fetch OpenAPI schema: %w", err)
 	}
-	parsed, err := parseFilterFields(raw)
+	parsed, params, err := parseFilterSchema(raw)
 	if err != nil {
 		return schemaCacheEntry{}, fmt.Errorf("parse OpenAPI schema: %w", err)
 	}
@@ -1505,7 +1508,7 @@ func (p *Provider) fetchSchema(ctx context.Context) (schemaCacheEntry, error) {
 			"error", logSafe(err.Error()))
 		dims = nil
 	}
-	return schemaCacheEntry{filters: parsed, dims: dims, expiry: time.Now().Add(schemaTTL)}, nil
+	return schemaCacheEntry{filters: parsed, params: params, dims: dims, expiry: time.Now().Add(schemaTTL)}, nil
 }
 
 // FieldValues returns distinct values of a column for autocomplete.

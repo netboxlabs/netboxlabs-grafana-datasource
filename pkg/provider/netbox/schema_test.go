@@ -208,6 +208,32 @@ func TestParseFilterFields_EmptyOnlyWhenParamIsBoolean(t *testing.T) {
 	}
 }
 
+// The declared parameters are what NetBox answers to, which the editor's
+// fields can't say: a lookup outside the operators the editor offers
+// (tag__any) and an __empty that isn't a BooleanFilter (speed__empty) are
+// dropped from the fields but are still parameters NetBox knows, and a scope
+// filter on one must not be refused as unknown (checkScopeFilters).
+func TestParseFilterSchema_KeepsEveryDeclaredParam(t *testing.T) {
+	_, params, err := parseFilterSchema([]byte(`{"paths":{"/api/dcim/interfaces/":{"get":{"parameters":[
+		{"name":"tag","in":"query","schema":{"type":"string"}},
+		{"name":"tag__any","in":"query","schema":{"type":"string"}},
+		{"name":"speed","in":"query","schema":{"type":"integer"}},
+		{"name":"speed__empty","in":"query","schema":{"type":"array","items":{"type":"integer"}}},
+		{"name":"id","in":"path","schema":{"type":"integer"}}]}}}}`))
+	if err != nil {
+		t.Fatalf("parseFilterSchema: %v", err)
+	}
+	got := params["dcim/interfaces"]
+	for _, n := range []string{"tag", "tag__any", "speed", "speed__empty"} {
+		if !got[n] {
+			t.Errorf("%s is declared but missing from the params: %v", n, got)
+		}
+	}
+	if got["id"] {
+		t.Error("a path parameter isn't a query parameter")
+	}
+}
+
 // TestParseFilterFields_OddParamSurvivesAsOneParam pins the blast radius of a
 // query parameter we cannot fully read. /api/schema/ is ~10 MB with >12k GET
 // query params; a strict decoder fails the WHOLE json.Unmarshal on the first

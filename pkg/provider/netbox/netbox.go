@@ -31,8 +31,8 @@ const cacheTTL = 5 * time.Minute
 // schema changes only on a NetBox upgrade, so this is much longer than cacheTTL.
 const schemaTTL = 30 * time.Minute
 
-// schemaRetryTTL is how long a failed schema read holds off the scope filter
-// check (schemaFailedRecently), which runs on every rule evaluation, so it
+// schemaRetryTTL is how long a failed schema read holds off the filter check
+// (schemaFailedRecently), which runs on every query, so it
 // doesn't ask NetBox to render the whole document again each time and wait for
 // it. The other schema readers read it again as they always have.
 const schemaRetryTTL = time.Minute

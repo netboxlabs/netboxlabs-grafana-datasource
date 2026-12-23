@@ -78,6 +78,12 @@ const (
 	// negatedValidatedFilter is negatedTextFilter that validates as
 	// validatedFilter does.
 	negatedValidatedFilter
+	// caseBlindFilter matches the first two rows on "acme" in any case: the
+	// first holds "acme", the second "ACME", as an iexact filter (serial).
+	caseBlindFilter
+	// negatedExactFilter is every row but the one holding the value exactly,
+	// as NetBox builds __n beside a case-blind filter.
+	negatedExactFilter
 )
 
 // fakeRows is the five rows as bits; fakeMatched is the two holding the value.
@@ -106,6 +112,18 @@ func (k fakeFilter) rows(v string) (rows uint8, others bool, status int) {
 			return fakeMatched, false, http.StatusOK
 		case "false":
 			return fakeRows &^ fakeMatched, false, http.StatusOK
+		}
+	case caseBlindFilter:
+		if strings.EqualFold(v, "acme") {
+			return fakeMatched, false, http.StatusOK
+		}
+		return 0, false, http.StatusOK
+	case negatedExactFilter:
+		switch v {
+		case "acme":
+			return fakeRows &^ 0b00001, true, http.StatusOK
+		case "ACME":
+			return fakeRows &^ 0b00010, true, http.StatusOK
 		}
 	case negatedTextFilter, negatedValidatedFilter:
 		if k == negatedValidatedFilter && invalid {
@@ -136,6 +154,7 @@ var fakeNetBoxFilters = map[string]fakeFilter{
 	"mask_length": validatedFilter, "mask_length__gte": validatedFilter, "q": textFilter,
 
 	"vrf_id": validatedFilter, "vrf_id__n": negatedValidatedFilter, "assigned": booleanFilter,
+	"serial": caseBlindFilter, "serial__n": negatedExactFilter,
 
 	"cf_owner_ref": textFilter, "cf_owner_ref__empty": booleanFilter,
 	"cf_owner_": textFilter, "cf_owner___ic": textFilter, "cf_owner___n": negatedTextFilter,
@@ -165,6 +184,8 @@ type scopeFake struct {
 	drift                     bool
 	probeDelay                time.Duration // before answering each of the check's requests
 	schemaDelay               time.Duration // before answering a schema read
+	refetchDelay              time.Duration // before answering a schema read after the first
+	refetchStatus             int           // other than 0, refuses a schema read after the first
 }
 
 // scopeFakeCounts is what a scopeFake counts: listings, schema reads, the
@@ -193,7 +214,13 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/schema/", func(w http.ResponseWriter, _ *http.Request) {
 		time.Sleep(f.schemaDelay)
-		c.schemaReads.Add(1)
+		if c.schemaReads.Add(1) > 1 {
+			time.Sleep(f.refetchDelay)
+			if f.refetchStatus != 0 {
+				w.WriteHeader(f.refetchStatus)
+				return
+			}
+		}
 		if s := status(f.schemaStatus); s != http.StatusOK {
 			w.WriteHeader(s)
 			return
@@ -582,6 +609,63 @@ func TestQuery_SlowNetBoxDoesntHoldTheQuery(t *testing.T) {
 	}
 	if n := c.probes.Load(); n != 4 {
 		t.Errorf("NetBox was asked %d times, want 4: the first query's question, once", n)
+	}
+}
+
+// NetBox builds __n as an exact match beside a case-blind filter (serial). A
+// negation that drops some of the rows its positive form matches is sent:
+// NetBox applies it, matching case. One that drops none leaves in every row
+// it names, so it is refused, as one NetBox ignores is.
+func TestResolveScope_NegationBesideACaseBlindFilter(t *testing.T) {
+	p, _ := scopeFake{}.start(t)
+	if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "serial", Operator: "n", Value: "acme"}}, []string{"ip"}, 10); err != nil {
+		t.Errorf("serial__n=acme: err = %v, want the scope listed", err)
+	}
+	_, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "serial", Operator: "n", Value: "Acme"}}, []string{"ip"}, 10)
+	if u := provider.Classify(err); u == nil || u.Filter != "serial__n" {
+		t.Errorf("serial__n=Acme: err = %v, want it refused: it drops none of the rows it names", err)
+	}
+}
+
+// When the schema expires and reading it again outlasts the wait, or fails,
+// the expired one still says what the endpoint declares: a filter NetBox
+// ignores is still refused, and one it declares is still sent without asking.
+func TestQuery_SchemaReadAgainStillJudges(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fake scopeFake
+	}{
+		{"slowly", scopeFake{refetchDelay: 600 * time.Millisecond}},
+		{"and failing", scopeFake{refetchStatus: http.StatusInternalServerError}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, c := tc.fake.start(t)
+			query := func(filter provider.Filter) error {
+				_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: []provider.Filter{filter}})
+				return err
+			}
+			if u := provider.Classify(query(provider.Filter{Field: "tennant", Value: "acme"})); u == nil {
+				t.Fatal("tennant wasn't refused with the schema read")
+			}
+			p.mu.Lock()
+			e := p.schemaByBranch[""]
+			e.expiry = time.Now().Add(-time.Second)
+			p.schemaByBranch[""] = e
+			p.mu.Unlock()
+			p.namesWaitOverride = 100 * time.Millisecond
+			asked := c.probes.Load()
+			if u := provider.Classify(query(provider.Filter{Field: "tennant", Value: "acme"})); u == nil || u.Filter != "tennant" {
+				t.Errorf("tennant wasn't refused while the schema is read again")
+			}
+			for range 2 {
+				if err := query(provider.Filter{Field: "tenant", Value: "acme"}); err != nil {
+					t.Errorf("tenant: err = %v, want it sent", err)
+				}
+			}
+			if n := c.probes.Load() - asked; n != 0 {
+				t.Errorf("NetBox was asked %d times while the schema was read again, want none", n)
+			}
+		})
 	}
 }
 

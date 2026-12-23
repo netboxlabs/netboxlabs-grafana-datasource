@@ -554,26 +554,25 @@ func (p *Provider) checkCustomFieldNames(ctx context.Context, names []string) er
 // this NetBox's custom fields, judged as checkCustomFieldNames describes. ok is
 // false when every name is known or the list can't say.
 func (p *Provider) unknownCustomField(ctx context.Context, names []string) (string, bool) {
-	index, ok := p.customFieldList(ctx, names)
-	if !ok {
-		return "", false
+	missing := func(index customFieldIndex) int {
+		return slices.IndexFunc(names, func(n string) bool { return !index.knows(n) })
 	}
-	if i := slices.IndexFunc(names, func(n string) bool { return !index.knows(n) }); i >= 0 {
+	index, ok := p.customFieldList(ctx, func(index customFieldIndex) bool { return missing(index) >= 0 })
+	if i := missing(index); ok && i >= 0 {
 		return names[i], true
 	}
 	return "", false
 }
 
-// customFieldList is the custom-field list to judge names (each cf_<name>)
-// against, reread first when one is missing from it, as checkCustomFieldNames
-// describes; ok is false when the list isn't complete and so can't say a name
-// is missing.
-func (p *Provider) customFieldList(ctx context.Context, names []string) (customFieldIndex, bool) {
+// customFieldList is the custom-field list to judge custom fields against,
+// read again first when reread says the cached one would refuse something and
+// it is at least customFieldsRetryTTL old, as checkCustomFieldNames describes.
+// ok is false when the list isn't complete and so can't say.
+func (p *Provider) customFieldList(ctx context.Context, reread func(customFieldIndex) bool) (customFieldIndex, bool) {
 	ctx, cancel := context.WithTimeout(ctx, p.customFieldsWait())
 	defer cancel()
 	index := p.customFieldTypes(ctx)
-	missing := func(n string) bool { return !index.knows(n) }
-	if index.complete() && time.Since(index.fetchedAt) >= customFieldsRetryTTL && slices.ContainsFunc(names, missing) {
+	if index.complete() && time.Since(index.fetchedAt) >= customFieldsRetryTTL && reread(index) {
 		index = p.refreshCustomFieldTypes(ctx, index)
 	}
 	return index, index.complete()

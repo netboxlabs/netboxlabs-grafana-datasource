@@ -67,16 +67,23 @@ func (p *Provider) checkScopeFilters(ctx context.Context, objectType, model stri
 		}
 	}
 	if len(custom) > 0 {
-		columns := make([]string, len(custom))
-		for i, c := range custom {
-			columns[i] = c.column
-		}
-		if index, ok := p.customFieldList(ctx, columns); ok {
+		// The list is cached, so a field assigned to model or given exact
+		// matching since it was read looks unfilterable: a list old enough is
+		// read again before that refuses anything, as a missing name is.
+		refused := func(index customFieldIndex) (customScopeFilter, bool) {
 			for _, c := range custom {
 				if !customFieldScopeFilter(index, c, model) {
-					return &unknownFilterError{objectType: objectType, param: c.key}
+					return c, true
 				}
 			}
+			return customScopeFilter{}, false
+		}
+		index, ok := p.customFieldList(ctx, func(index customFieldIndex) bool {
+			_, r := refused(index)
+			return r
+		})
+		if c, r := refused(index); ok && r {
+			return &unknownFilterError{objectType: objectType, param: c.key}
 		}
 	}
 	return nil
@@ -99,14 +106,12 @@ func splitCustomFieldParam(key string) customScopeFilter {
 
 // customFieldScopeFilter reports whether NetBox's filterset for model has the
 // custom-field parameter c, as NetBox builds them (NetBoxModelFilterSet and
-// CustomField.to_filter, read on 4.7.7): a field it doesn't have isn't there;
-// nor is one not assigned to model, one with filtering disabled, or a JSON
-// one, which NetBox can't filter. Of lookups, __empty is always there. A
-// text, long text or URL field with loose logic, the default, takes no other
-// (its match is a contains, which NetBox doesn't extend), and a boolean takes
-// none. Other lookups aren't judged: which a field takes follows its type,
-// and a wrong one is NetBox's to refuse or ignore. A field the list doesn't
-// place on any object type is judged by name only.
+// CustomField.to_filter, read on 4.7.7, and every kind of field below but
+// object measured there): a field it doesn't have isn't there; nor is one not
+// assigned to model, one with filtering disabled, or a JSON one, which NetBox
+// can't filter. __empty is never refused. Other lookups follow
+// customFieldLookups. A field the list doesn't place on any object type is
+// judged by name only.
 func customFieldScopeFilter(index customFieldIndex, c customScopeFilter, model string) bool {
 	if !index.knows(c.column) {
 		return false
@@ -122,13 +127,44 @@ func customFieldScopeFilter(index customFieldIndex, c customScopeFilter, model s
 	if c.lookup == "" || c.lookup == "empty" {
 		return true
 	}
-	switch typ {
-	case "text", "longtext", "url":
-		return f.logic != "loose"
-	case "boolean":
-		return false
+	lookups, judged := customFieldLookups(typ, f.logic)
+	return !judged || lookups[c.lookup]
+}
+
+// The lookups NetBox adds to a custom-field filter, by the filter's kind
+// (FILTER_NUMERIC_BASED_LOOKUP_MAP and FILTER_CHAR_BASED_LOOKUP_MAP; a
+// multiselect's array map has the char map's names), as read on NetBox 4.7.7.
+var (
+	numericCustomFieldLookups = map[string]bool{"n": true, "lt": true, "lte": true, "gt": true, "gte": true, "empty": true}
+	charCustomFieldLookups    = map[string]bool{
+		"n": true, "ic": true, "nic": true, "ie": true, "nie": true, "isw": true, "nisw": true,
+		"iew": true, "niew": true, "regex": true, "iregex": true, "empty": true,
 	}
-	return true
+	emptyCustomFieldLookups = map[string]bool{"empty": true}
+)
+
+// customFieldLookups is the set of lookups NetBox builds for a custom field of
+// typ with filter logic, and whether typ is one this knows. A number, date or
+// object takes the numeric lookups, and a select, multiselect, or text, long
+// text or URL with exact logic the char ones. Loose text matches with a
+// contains, which NetBox doesn't extend, and a boolean takes no lookup, so
+// both take only __empty. A type not here (multiobject, one NetBox adds
+// later) isn't judged.
+func customFieldLookups(typ, logic string) (map[string]bool, bool) {
+	switch typ {
+	case "integer", "decimal", "date", "datetime", "object":
+		return numericCustomFieldLookups, true
+	case "text", "longtext", "url":
+		if logic == "loose" {
+			return emptyCustomFieldLookups, true
+		}
+		return charCustomFieldLookups, true
+	case "select", "multiselect":
+		return charCustomFieldLookups, true
+	case "boolean":
+		return emptyCustomFieldLookups, true
+	}
+	return nil, false
 }
 
 // unknownFilterError is a filter NetBox doesn't list for the object type,

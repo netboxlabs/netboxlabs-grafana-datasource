@@ -31,8 +31,10 @@ var scopeFilterSchema = func() string {
 // assigned to ipam.ipaddress whose filtering isn't disabled and whose type it
 // can filter (not JSON). Lookups follow the type and filter logic: a text
 // field with loose logic, the default, takes none but __empty, and neither
-// does a boolean. undeclared stands for a list that doesn't say.
-const scopeCustomFields = `{"count":8,"next":null,"results":[
+// does a boolean. A number or date takes the numeric lookups and a select the
+// text ones (both measured: the others answer every row). undeclared stands
+// for a list that doesn't say.
+const scopeCustomFields = `{"count":13,"next":null,"results":[
 	{"id":1,"name":"owner_ref","type":{"value":"text"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
 	{"id":2,"name":"owner_","type":{"value":"text"},"filter_logic":{"value":"exact"},"object_types":["ipam.ipaddress"]},
 	{"id":3,"name":"_legacy","type":{"value":"integer"},"filter_logic":{"value":"exact"},"object_types":["dcim.device","ipam.ipaddress"]},
@@ -40,7 +42,12 @@ const scopeCustomFields = `{"count":8,"next":null,"results":[
 	{"id":5,"name":"muted","type":{"value":"text"},"filter_logic":{"value":"disabled"},"object_types":["ipam.ipaddress"]},
 	{"id":6,"name":"blob","type":{"value":"json"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
 	{"id":7,"name":"flag","type":{"value":"boolean"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
-	{"id":8,"name":"undeclared","type":{"value":"text"}}]}`
+	{"id":8,"name":"undeclared","type":{"value":"text"}},
+	{"id":9,"name":"rack_u","type":{"value":"integer"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
+	{"id":10,"name":"since","type":{"value":"date"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
+	{"id":11,"name":"color","type":{"value":"select"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
+	{"id":12,"name":"colors","type":{"value":"multiselect"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
+	{"id":13,"name":"peers","type":{"value":"multiobject"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]}]}`
 
 // scopeFilterServer serves the schema (schemaStatus other than 200 refuses
 // it), scopeCustomFields (cfStatus other than 200 refuses the list), and an
@@ -104,6 +111,11 @@ func TestResolveScope_RefusesAFilterNetBoxWouldIgnore(t *testing.T) {
 		{"custom field NetBox can't filter", []provider.Filter{{Field: "cf_blob", Value: "1"}}, "cf_blob"},
 		{"lookup on a loose text custom field", []provider.Filter{{Field: "cf_owner_ref", Operator: "ic", Value: "team"}}, "cf_owner_ref__ic"},
 		{"lookup on a boolean custom field", []provider.Filter{{Field: "cf_flag", Operator: "n", Value: "true"}}, "cf_flag__n"},
+		{"text lookup on an integer custom field", []provider.Filter{{Field: "cf_rack_u", Operator: "ic", Value: "4"}}, "cf_rack_u__ic"},
+		{"regex on a date custom field", []provider.Filter{{Field: "cf_since", Operator: "regex", Value: "2026"}}, "cf_since__regex"},
+		{"comparison on a select custom field", []provider.Filter{{Field: "cf_color", Operator: "gte", Value: "a"}}, "cf_color__gte"},
+		{"comparison on a multiselect custom field", []provider.Filter{{Field: "cf_colors", Operator: "lt", Value: "a"}}, "cf_colors__lt"},
+		{"comparison on an exact text custom field", []provider.Filter{{Field: "cf_owner_", Operator: "gt", Value: "a"}}, "cf_owner___gt"},
 		// Declared, but they shape or page the response: none narrows it.
 		{"ordering", []provider.Filter{{Field: "ordering", Value: "address"}}, "ordering"},
 		{"limit", []provider.Filter{{Field: "limit", Value: "5"}}, "limit"},
@@ -151,6 +163,11 @@ func TestResolveScope_SendsFiltersNetBoxLists(t *testing.T) {
 		{"custom field name starting with _, a comparison", []provider.Filter{{Field: "cf__legacy", Operator: "gte", Value: "5"}}},
 		{"boolean custom field", []provider.Filter{{Field: "cf_flag", Value: "true"}}},
 		{"custom field the list doesn't place", []provider.Filter{{Field: "cf_undeclared", Operator: "ic", Value: "x"}}},
+		{"comparison on an integer custom field", []provider.Filter{{Field: "cf_rack_u", Operator: "lt", Value: "4"}}},
+		{"negation on a date custom field", []provider.Filter{{Field: "cf_since", Operator: "n", Value: "2026-01-02"}}},
+		{"text lookup on a select custom field", []provider.Filter{{Field: "cf_color", Operator: "nisw", Value: "r"}}},
+		{"text lookup on a multiselect custom field", []provider.Filter{{Field: "cf_colors", Operator: "iregex", Value: "^r"}}},
+		{"lookup on a type it doesn't model", []provider.Filter{{Field: "cf_peers", Operator: "gte", Value: "1"}}},
 		{"blank row beside a known filter", []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}, {Field: "tennant", Value: " "}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -228,5 +245,43 @@ func TestResolveScope_FailedSchemaReadIsNotRepeatedEachQuery(t *testing.T) {
 	}
 	if n := atomic.LoadInt32(listings); n != 4 {
 		t.Errorf("the listing ran %d times, want 4", n)
+	}
+}
+
+// The custom-field list is cached, so a field an admin has just assigned to IP
+// addresses, or switched to exact matching, reads as one NetBox wouldn't
+// filter. Before refusing on that, a list at least customFieldsRetryTTL old is
+// read again, as a missing name is.
+func TestResolveScope_RereadsTheCustomFieldsBeforeRefusing(t *testing.T) {
+	var assigned atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/schema/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(scopeFilterSchema)) })
+	mux.HandleFunc("/api/extras/custom-fields/", func(w http.ResponseWriter, _ *http.Request) {
+		model := "dcim.device"
+		if assigned.Load() {
+			model = "ipam.ipaddress"
+		}
+		_, _ = fmt.Fprintf(w, `{"count":1,"next":null,"results":[{"id":1,"name":"site_code","type":{"value":"text"},"filter_logic":{"value":"exact"},"object_types":[%q]}]}`, model)
+	})
+	mux.HandleFunc("/api/ipam/ip-addresses/", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"count":0,"next":null,"results":[]}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
+	p.namesWaitOverride, p.customFieldsWaitOverride = 2*time.Second, 2*time.Second
+	filters := []provider.Filter{{Field: "cf_site_code", Value: "LON"}}
+
+	if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); provider.Classify(err) == nil {
+		t.Fatalf("err = %v, want a refusal while the field is on devices only", err)
+	}
+	assigned.Store(true)
+	// Within customFieldsRetryTTL of the read, the cached answer stands.
+	if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); provider.Classify(err) == nil {
+		t.Fatalf("err = %v, want the cached refusal inside the retry window", err)
+	}
+	ageIndex(t, p)
+	if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); err != nil {
+		t.Fatalf("err = %v, want the scope listed once the list is read again", err)
 	}
 }

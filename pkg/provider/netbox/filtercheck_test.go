@@ -3,6 +3,7 @@ package netbox
 import (
 	"context"
 	"fmt"
+	"math/bits"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -54,8 +55,9 @@ func declareFilters(p *Provider, objectType string, params ...string) *Provider 
 	return p
 }
 
-// fakeFilter is how the fake NetBox answers one filter over its five
-// addresses, two of which hold "acme" (or 3) wherever a value is matched.
+// fakeFilter is how the fake NetBox answers one filter over its five rows,
+// the first two of which hold "acme" (or 3) wherever a value is matched, and
+// over rows added meanwhile (scopeFake.drift), which hold no value.
 type fakeFilter int
 
 const (
@@ -67,8 +69,8 @@ const (
 	// validatedFilter answers 400 on a value it doesn't take (a number, a
 	// date, a slug), and otherwise matches as textFilter does.
 	validatedFilter
-	// booleanFilter drops a value it can't read; true is two rows, false the
-	// other three.
+	// booleanFilter drops a value it can't read; true is the first two rows,
+	// false the other three.
 	booleanFilter
 	// negatedTextFilter is every row but those holding the value.
 	negatedTextFilter
@@ -77,43 +79,42 @@ const (
 	negatedValidatedFilter
 )
 
-func (k fakeFilter) answer(v string) (count, status int) {
+// fakeRows is the five rows as bits; fakeMatched is the two holding the value.
+const (
+	fakeRows    uint8 = 0b11111
+	fakeMatched uint8 = 0b00011
+)
+
+// rows is which of the five rows the filter matches with v, whether it
+// matches rows that hold no value, and the status NetBox answers.
+func (k fakeFilter) rows(v string) (rows uint8, others bool, status int) {
 	match := v == "acme" || v == "3"
 	invalid := v == probeValue || v == "true" || v == "false"
 	switch k {
-	case textFilter:
-		if match {
-			return 2, http.StatusOK
-		}
-		return 0, http.StatusOK
-	case validatedFilter:
-		if invalid {
-			return 0, http.StatusBadRequest
+	case textFilter, validatedFilter:
+		if k == validatedFilter && invalid {
+			return 0, false, http.StatusBadRequest
 		}
 		if match {
-			return 2, http.StatusOK
+			return fakeMatched, false, http.StatusOK
 		}
-		return 0, http.StatusOK
+		return 0, false, http.StatusOK
 	case booleanFilter:
 		switch v {
 		case "true":
-			return 2, http.StatusOK
+			return fakeMatched, false, http.StatusOK
 		case "false":
-			return 3, http.StatusOK
+			return fakeRows &^ fakeMatched, false, http.StatusOK
 		}
-	case negatedTextFilter:
-		if match {
-			return 3, http.StatusOK
-		}
-	case negatedValidatedFilter:
-		if invalid {
-			return 0, http.StatusBadRequest
+	case negatedTextFilter, negatedValidatedFilter:
+		if k == negatedValidatedFilter && invalid {
+			return 0, false, http.StatusBadRequest
 		}
 		if match {
-			return 3, http.StatusOK
+			return fakeRows &^ fakeMatched, true, http.StatusOK
 		}
 	}
-	return 5, http.StatusOK
+	return fakeRows, true, http.StatusOK
 }
 
 // fakeNetBoxFilters is the filters the fake NetBox has on ipam/ip-addresses,
@@ -151,9 +152,10 @@ var fakeNetBoxFilters = map[string]fakeFilter{
 // scopeFake is a NetBox for the filter check: the schema (schemaStatus other
 // than 200 refuses it) and the address and device listings, whose filters are
 // filters (fakeNetBoxFilters when nil), over five rows or, while empty holds
-// true, none. A listing that isn't the check's answers no rows. The check's own requests ask for brief rows; probeStatus other than
-// 200 refuses them, and drift adds a row to each answer that is every row, as
-// if addresses were being created meanwhile.
+// true, none. A listing that isn't the check's answers no rows. The check's
+// own requests ask for brief rows; probeStatus other than 200 refuses them,
+// and drift adds two rows holding no value for each request, as if rows were
+// being created meanwhile.
 type scopeFake struct {
 	schema                    string
 	schemaStatus, probeStatus int
@@ -162,11 +164,12 @@ type scopeFake struct {
 	drift                     bool
 }
 
-// scopeFakeCounts is what a scopeFake counts: listings, schema reads and the
-// check's own requests. sent is the query of the last listing.
+// scopeFakeCounts is what a scopeFake counts: listings, schema reads, the
+// check's own requests, and those of them that count every row. sent is the
+// query of the last listing.
 type scopeFakeCounts struct {
-	listings, schemaReads, probes atomic.Int32
-	sent                          atomic.Value
+	listings, schemaReads, probes, wholes atomic.Int32
+	sent                                  atomic.Value
 }
 
 func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
@@ -206,20 +209,29 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 			w.WriteHeader(s)
 			return
 		}
-		count, code := 5, http.StatusOK
+		// Filters stack with AND, as NetBox's do.
+		rows, others, filtered := fakeRows, true, false
 		for k, vs := range q {
-			if k != "limit" && k != "offset" && k != "brief" {
-				count, code = f.filters[k].answer(vs[0])
+			if k == "limit" || k == "offset" || k == "brief" {
+				continue
 			}
+			filtered = true
+			r, o, code := f.filters[k].rows(vs[0])
+			if code != http.StatusOK {
+				w.WriteHeader(code)
+				return
+			}
+			rows, others = rows&r, others && o
 		}
+		if !filtered {
+			c.wholes.Add(1)
+		}
+		count := bits.OnesCount8(rows)
 		switch {
-		case code != http.StatusOK:
-			w.WriteHeader(code)
-			return
 		case f.empty != nil && f.empty.Load():
 			count = 0
-		case f.drift && count == 5:
-			count += int(n)
+		case f.drift && others:
+			count += 2 * int(n)
 		}
 		_, _ = fmt.Fprintf(w, `{"count":%d,"next":null,"results":[]}`, count)
 	}
@@ -428,8 +440,68 @@ func TestResolveScope_KeepsNetBoxsAnswer(t *testing.T) {
 	for range 2 {
 		_, _ = p.ResolveScope(context.Background(), []provider.Filter{{Field: "cf_owner_ref", Operator: "n", Value: "acme"}}, []string{"ip"}, 10)
 	}
-	if n := c.probes.Load() - before; n != 3 {
-		t.Errorf("NetBox was asked %d times about the negation, want 3, once", n)
+	if n := c.probes.Load() - before; n != 2 {
+		t.Errorf("NetBox was asked %d times about the negation, want 2: its positive form, then both, once", n)
+	}
+}
+
+// Rows added while a negation is asked about don't make one NetBox applies
+// read as ignored, however few rows its value matches: it is asked beside its
+// positive form, in one request.
+func TestResolveScope_RowsAddedMeanwhileDontRefuseANegation(t *testing.T) {
+	for _, f := range []provider.Filter{
+		{Field: "cf_rack_u", Operator: "n", Value: "3"},
+		{Field: "cf_owner_", Operator: "n", Value: "acme"},
+		{Field: "cf_color", Operator: "nisw", Value: "acme"},
+	} {
+		p, c := scopeFake{drift: true}.start(t)
+		if _, err := p.ResolveScope(context.Background(), []provider.Filter{f}, []string{"ip"}, 10); err != nil {
+			t.Errorf("%s__%s: err = %v, want the scope listed", f.Field, f.Operator, err)
+		}
+		if n := c.wholes.Load(); n != 0 {
+			t.Errorf("%s__%s: every row was counted %d times, want none", f.Field, f.Operator, n)
+		}
+	}
+}
+
+// Every filter one query asks NetBox about shares one count of every row.
+func TestQuery_CountsEveryRowOnce(t *testing.T) {
+	p, c := scopeFake{}.start(t)
+	_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: []provider.Filter{
+		{Field: "cf_owner_ref", Value: "acme"}, {Field: "cf_hidden", Value: "acme"}, {Field: "cf_owner_", Value: "acme"},
+	}})
+	if err != nil {
+		t.Fatalf("err = %v, want the listing to run", err)
+	}
+	if n := c.wholes.Load(); n != 1 {
+		t.Errorf("every row was counted %d times, want once", n)
+	}
+}
+
+// A boolean filter NetBox applies splits the rows between true and false, so
+// rows added between the requests can put both answers over half. It is
+// refused only when the two add up to more than every row and a half, as an
+// ignored filter's do, each being every row.
+func TestPositiveIgnored_BooleanSplitWhileRowsAreAdded(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		answers map[string]int // by the value of flag; "" is every row
+		ignored bool
+	}{
+		{"applied, rows added to both sides", map[string]int{"": 100, probeValue: 100, "true": 51, "false": 51}, false},
+		{"ignored, rows added", map[string]int{"": 100, probeValue: 100, "true": 101, "false": 102}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"count":%d,"next":null,"results":[]}`, tc.answers[r.URL.Query().Get("flag")])
+			}))
+			t.Cleanup(srv.Close)
+			p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
+			ignored, settled := p.positiveIgnored(context.Background(), "dcim/devices", "flag", &rowCount{})
+			if ignored != tc.ignored || !settled {
+				t.Errorf("ignored, settled = %v, %v, want %v, true", ignored, settled, tc.ignored)
+			}
+		})
 	}
 }
 

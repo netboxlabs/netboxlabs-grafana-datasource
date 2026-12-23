@@ -81,8 +81,10 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 			declared = entry.params[objectType]
 		}
 	}
+	// Every filter asked about here shares one count of every row.
+	var all rowCount
 	for _, q := range params {
-		if !declared[q.key] && p.netBoxIgnores(ctx, objectType, q.key, q.values) {
+		if !declared[q.key] && p.netBoxIgnores(ctx, objectType, q.key, q.values, &all) {
 			return &unknownFilterError{objectType: objectType, param: q.key}
 		}
 	}
@@ -102,7 +104,8 @@ var negatedLookups = map[string]string{"n": "", "nic": "ic", "nie": "ie", "nisw"
 
 // netBoxIgnores asks NetBox whether it ignores the parameter key, sent with
 // values, on objectType's list endpoint: positiveIgnored, or negationIgnored
-// for a negated lookup. Each request is one brief row, read for its count.
+// for a negated lookup. Each request is one brief row, read for its count;
+// all is the count of every row, read once for the call.
 //
 // Only answers that settle it refuse anything. A failed request or a context
 // that ends can't say, and the filter is sent; so is one the rows as they
@@ -111,7 +114,7 @@ var negatedLookups = map[string]string{"n": "", "nic": "ic", "nie": "ie", "nisw"
 // narrowed, and the next evaluation asks again. A settled answer is kept for
 // cacheTTL per branch (a negation's per value too), so a rule refused on every
 // evaluation doesn't ask again each time.
-func (p *Provider) netBoxIgnores(ctx context.Context, objectType, key string, values []string) bool {
+func (p *Provider) netBoxIgnores(ctx context.Context, objectType, key string, values []string, all *rowCount) bool {
 	ctx, branch := p.client.pinBranch(ctx)
 	positive, negated := positiveParam(key)
 	cacheKey := branch + "\x00" + objectType + "\x00" + key
@@ -129,7 +132,7 @@ func (p *Provider) netBoxIgnores(ctx context.Context, objectType, key string, va
 	if negated {
 		ignored, settled = p.negationIgnored(ctx, objectType, key, positive, values)
 	} else {
-		ignored, settled = p.positiveIgnored(ctx, objectType, key)
+		ignored, settled = p.positiveIgnored(ctx, objectType, key, all)
 	}
 	if settled {
 		p.mu.Lock()
@@ -154,15 +157,19 @@ type ignoredParam struct {
 //
 // NetBox answers a parameter it ignores with every row, whatever the value.
 // One it applies answers a value no row holds (probeValue) with 400, as it
-// validates the value, or with no rows; and a boolean filter, which drops a
-// value it can't read, answers true or false with at most half the rows,
-// since the two split them. So key is sent with probeValue, true and false in
-// turn, and NetBox ignores it when each answer is more than half of every row.
-// Half, not all: the requests aren't one snapshot, and rows added or removed
-// between them mustn't read as a filter applied. No rows at all can't settle
-// it: an ignored filter answers none there too.
-func (p *Provider) positiveIgnored(ctx context.Context, objectType, key string) (ignored, settled bool) {
-	total := -1
+// validates the value, or with no rows. So key is sent with probeValue first,
+// and an answer of at most half of every row settles it as applied. Half, not
+// none or all: the requests aren't one snapshot, and rows added or removed
+// between them mustn't read as an answer.
+//
+// A boolean filter drops a value it can't read and answers every row too, so
+// true and false are sent next. Either answering at most half settles it as
+// applied. Otherwise NetBox ignores it when the two add up to more than every
+// row and a half: ignored, each is every row; applied, the two split the rows
+// and add up to more only by rows added between the requests. No rows at all
+// can't settle it: an ignored filter answers none there too.
+func (p *Provider) positiveIgnored(ctx context.Context, objectType, key string, all *rowCount) (ignored, settled bool) {
+	var answers []int
 	for _, v := range []string{probeValue, "true", "false"} {
 		n, invalid, ok := p.probeCount(ctx, objectType, url.Values{key: {v}})
 		if !ok {
@@ -171,17 +178,35 @@ func (p *Provider) positiveIgnored(ctx context.Context, objectType, key string) 
 		if invalid {
 			return false, true
 		}
-		if total < 0 {
-			var bad bool
-			if total, bad, ok = p.probeCount(ctx, objectType, url.Values{}); !ok || bad || total == 0 {
-				return false, false
-			}
+		total, ok := all.read(ctx, p, objectType)
+		if !ok || total == 0 {
+			return false, false
 		}
 		if 2*n <= total {
 			return false, true
 		}
+		answers = append(answers, n)
 	}
-	return true, true
+	total, _ := all.read(ctx, p, objectType)
+	return 2*(answers[1]+answers[2]) > 3*total, true
+}
+
+// rowCount is the count of every row on a list endpoint, read when a check
+// first needs it and kept for the rest of the call (rowCount.read).
+type rowCount struct {
+	n, state int // state: 0 unread, 1 read, -1 unreadable
+}
+
+// read is the count of every row on objectType's list endpoint, asked of
+// NetBox the first time; ok is false when NetBox didn't answer one.
+func (c *rowCount) read(ctx context.Context, p *Provider, objectType string) (n int, ok bool) {
+	if c.state == 0 {
+		c.state = -1
+		if n, invalid, ok := p.probeCount(ctx, objectType, url.Values{}); ok && !invalid {
+			c.n, c.state = n, 1
+		}
+	}
+	return c.n, c.state == 1
 }
 
 // negationIgnored reports whether NetBox ignores key, a negated lookup sent
@@ -191,31 +216,25 @@ func (p *Provider) positiveIgnored(ctx context.Context, objectType, key string) 
 // A negation can't be asked as positiveIgnored asks: on a value no row holds
 // it answers every row whether NetBox applies it or not. So it is asked with
 // its own values. The positive form is sent first: when no row matches it,
-// the negation excludes nothing, so its answers can't settle it. Otherwise
-// the negation is sent, right after the count of every row: applied, it drops
-// the m rows the positive matched; ignored, it answers every row. So NetBox
-// ignores it when its answer is nearer every row than every row less m. A
-// value the positive form refuses (400) can't say.
+// the negation excludes nothing, and its answers can't settle it. Then the
+// two are sent together. Applied, the negation drops every row the positive
+// form matches, so together they match none; ignored, they match the positive
+// form's rows. One request is one snapshot, so rows added or removed meanwhile
+// can't make one read as the other. A 400 there is the negation's, as the
+// positive form alone was taken: NetBox reads it.
 func (p *Provider) negationIgnored(ctx context.Context, objectType, key, positive string, values []string) (ignored, settled bool) {
 	m, invalid, ok := p.probeCount(ctx, objectType, url.Values{positive: values})
-	if !ok || invalid {
+	if !ok || invalid || m == 0 {
 		return false, false
 	}
-	if m == 0 {
-		return false, false
-	}
-	total, invalid, ok := p.probeCount(ctx, objectType, url.Values{})
-	if !ok || invalid {
-		return false, false
-	}
-	c, invalid, ok := p.probeCount(ctx, objectType, url.Values{key: values})
+	c, invalid, ok := p.probeCount(ctx, objectType, url.Values{positive: values, key: values})
 	if !ok {
 		return false, false
 	}
 	if invalid {
 		return false, true
 	}
-	return 2*c > 2*total-m, true
+	return c > 0, true
 }
 
 // probeCount is the count NetBox answers for q on objectType's list endpoint,

@@ -4387,6 +4387,10 @@ func scopeServer(t *testing.T, records string, count int) (*httptest.Server, *ur
 	t.Helper()
 	var seen url.Values
 	mux := http.NewServeMux()
+	// NetBox declares parent, so the scope check sends it without asking.
+	mux.HandleFunc("/api/schema/", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"paths":{"/api/ipam/ip-addresses/":{"get":{"parameters":[{"name":"parent","in":"query"}]}}}}`))
+	})
 	mux.HandleFunc("/api/ipam/ip-addresses/", func(w http.ResponseWriter, r *http.Request) {
 		seen = r.URL.Query()
 		w.Header().Set("Content-Type", "application/json")

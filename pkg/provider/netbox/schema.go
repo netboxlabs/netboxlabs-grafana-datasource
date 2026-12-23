@@ -124,11 +124,24 @@ func (p *openAPIParam) UnmarshalJSON(b []byte) error {
 
 // parseFilterFields parses a NetBox OpenAPI schema into objectType -> filter fields.
 func parseFilterFields(schema []byte) (map[string][]provider.FilterField, error) {
+	fields, _, err := parseFilterSchema(schema)
+	return fields, err
+}
+
+// parseFilterSchema is parseFilterFields plus, per object type, every query
+// parameter its list endpoint declares, exactly as named. The fields are what
+// the editor offers; the parameters are what NetBox answers to, which the
+// fields can't say: a lookup outside operatorOrder (tag__any) is dropped from
+// them, and so is an __empty that isn't a BooleanFilter. A filter checked
+// against the fields would refuse the first; checked against the parameters
+// it is judged as NetBox judges it (checkFilters).
+func parseFilterSchema(schema []byte) (map[string][]provider.FilterField, map[string]map[string]bool, error) {
 	var doc openAPIDoc
 	if err := json.Unmarshal(schema, &doc); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := map[string][]provider.FilterField{}
+	declared := map[string]map[string]bool{}
 	for path, item := range doc.Paths {
 		if item.Get == nil {
 			continue
@@ -257,6 +270,7 @@ func parseFilterFields(schema []byte) (map[string][]provider.FilterField, error)
 		}
 		sort.SliceStable(fields, func(i, j int) bool { return fields[i].Name < fields[j].Name })
 		out[objectType] = fields
+		declared[objectType] = present
 	}
-	return out, nil
+	return out, declared, nil
 }

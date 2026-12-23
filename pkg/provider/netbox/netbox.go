@@ -31,6 +31,18 @@ const cacheTTL = 5 * time.Minute
 // schema changes only on a NetBox upgrade, so this is much longer than cacheTTL.
 const schemaTTL = 30 * time.Minute
 
+// schemaStaleKeep is how long past its expiry a branch's schema is kept when
+// another branch's is read: the filter check judges by an expired one while
+// it is read again (cachedSchemaParams), and a branch queried within that
+// while needn't wait on a cold read.
+const schemaStaleKeep = schemaTTL
+
+// schemaRetryTTL is how long a failed schema read holds off the filter check
+// (schemaFailedRecently), which runs on every query, so it
+// doesn't ask NetBox to render the whole document again each time and wait for
+// it. The other schema readers read it again as they always have.
+const schemaRetryTTL = time.Minute
+
 // objectTypeFailureTTL is how long a FAILED read of the object-type map is
 // remembered — 30x shorter than the cacheTTL a successful read earns, and the
 // asymmetry is the whole design.
@@ -104,6 +116,18 @@ type Provider struct {
 	// schemaFlightByBranch is the in-progress schema fetch per branch, so
 	// panels opening together on a cold cache wait for one download.
 	schemaFlightByBranch map[string]*schemaFlight
+	// schemaFailedUntil is, per branch, when the last failed schema read
+	// stops holding off the filter check (schemaRetryTTL).
+	schemaFailedUntil map[string]time.Time
+	// ignoredParams is askIgnored's kept answers, by branch, object type
+	// and parameter.
+	ignoredParams map[string]ignoredParam
+	// filterFlights is the askIgnored question in progress for each of those,
+	// so queries asking together wait for one set of requests.
+	filterFlights map[string]*filterFlight
+	// rowsSeenUntil is, by branch and object type, until when a count of
+	// every row found some (rowsExist).
+	rowsSeenUntil map[string]time.Time
 
 	// customFieldsByBranch caches the custom-field type index (see
 	// customFieldTypes) keyed the same way, for the same reason: a branch can
@@ -190,8 +214,11 @@ type objectTypeFlight struct {
 // FieldValues) come from the same document, so they share a fetch and a TTL.
 type schemaCacheEntry struct {
 	filters map[string][]provider.FilterField
-	dims    dimIndex
-	expiry  time.Time
+	// params is every query parameter each list endpoint declares, by object
+	// type (parseFilterSchema).
+	params map[string]map[string]bool
+	dims   dimIndex
+	expiry time.Time
 }
 
 type fieldsCacheEntry struct {
@@ -436,6 +463,9 @@ func (p *Provider) urlMap(ctx context.Context, rawURL string) (map[string]string
 func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provider.Result, error) {
 	// One branch for every request and cache key this call makes (pinBranch).
 	ctx, branch := p.client.pinBranch(ctx)
+	// One schema budget for every schema wait this call makes: the nested
+	// columns' (schemaProperties) and the filter check's.
+	ctx = p.withSchemaBudget(ctx)
 	if spec.ObjectType == "" {
 		return nil, fmt.Errorf("objectType is required")
 	}
@@ -522,6 +552,13 @@ func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provide
 	}
 	if n := len(q[idParam]); n > maxFilterIDs {
 		return nil, &tooManyIDsError{ids: n}
+	}
+	// A filter NetBox would ignore is refused before anything is fetched
+	// (checkFilters): NetBox would answer every row, and a count or a table
+	// would say nothing of it. Asked after the refusals above, which need no
+	// request.
+	if err := p.checkFilters(ctx, spec.ObjectType, spec.Filters); err != nil {
+		return nil, err
 	}
 	batched := idBatchingNeeded(q, orderingReserve(spec.Ordering)+len(",id"))
 	// A batched read checks every row's id (batchHonoursIDs), so our
@@ -1429,6 +1466,16 @@ func (p *Provider) FilterFields(ctx context.Context, objectType string) ([]provi
 	return entry.filters[objectType], nil
 }
 
+// schemaFailedRecently reports whether the schema read for the branch on ctx
+// failed less than schemaRetryTTL ago, with no read succeeding since.
+func (p *Provider) schemaFailedRecently(ctx context.Context) bool {
+	_, branch := p.client.pinBranch(ctx)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	until, ok := p.schemaFailedUntil[branch]
+	return ok && time.Now().Before(until)
+}
+
 // schema returns the parsed OpenAPI schema for the context's branch, from the
 // cache or from one fetch shared by every caller that arrives while it runs.
 // One fetch feeds both derivations: the filter params FilterFields serves, and
@@ -1480,8 +1527,15 @@ func (p *Provider) runSchemaFetch(ctx context.Context, branch string, flight *sc
 		if p.schemaByBranch == nil {
 			p.schemaByBranch = map[string]schemaCacheEntry{}
 		}
-		dropExpired(p.schemaByBranch, time.Now(), func(e schemaCacheEntry) time.Time { return e.expiry })
+		dropExpired(p.schemaByBranch, time.Now(), func(e schemaCacheEntry) time.Time { return e.expiry.Add(schemaStaleKeep) })
 		p.schemaByBranch[branch] = flight.entry
+		delete(p.schemaFailedUntil, branch)
+	} else {
+		if p.schemaFailedUntil == nil {
+			p.schemaFailedUntil = map[string]time.Time{}
+		}
+		dropExpired(p.schemaFailedUntil, time.Now(), func(until time.Time) time.Time { return until })
+		p.schemaFailedUntil[branch] = time.Now().Add(schemaRetryTTL)
 	}
 	delete(p.schemaFlightByBranch, branch)
 	p.mu.Unlock()
@@ -1495,7 +1549,7 @@ func (p *Provider) fetchSchema(ctx context.Context) (schemaCacheEntry, error) {
 	if err != nil {
 		return schemaCacheEntry{}, fmt.Errorf("fetch OpenAPI schema: %w", err)
 	}
-	parsed, err := parseFilterFields(raw)
+	parsed, params, err := parseFilterSchema(raw)
 	if err != nil {
 		return schemaCacheEntry{}, fmt.Errorf("parse OpenAPI schema: %w", err)
 	}
@@ -1505,7 +1559,7 @@ func (p *Provider) fetchSchema(ctx context.Context) (schemaCacheEntry, error) {
 			"error", logSafe(err.Error()))
 		dims = nil
 	}
-	return schemaCacheEntry{filters: parsed, dims: dims, expiry: time.Now().Add(schemaTTL)}, nil
+	return schemaCacheEntry{filters: parsed, params: params, dims: dims, expiry: time.Now().Add(schemaTTL)}, nil
 }
 
 // FieldValues returns distinct values of a column for autocomplete.

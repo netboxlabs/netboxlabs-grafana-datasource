@@ -61,7 +61,8 @@ const nestedSchemaWait = 2 * time.Second
 // field's name, so NetBox's own properties never hold one, but a plugin's
 // serializer can declare one, and that property must be projected and read by
 // its own name. Only asked when a name looks nested; nil when none does or the
-// schema can't be read within nestedSchemaWait.
+// schema can't be read within nestedSchemaWait, or what the call's schema
+// budget has left (budgetedSchema).
 func (p *Provider) schemaProperties(ctx context.Context, objectType string, names []string) map[string]bool {
 	var candidates []string
 	for _, n := range names {
@@ -74,7 +75,7 @@ func (p *Provider) schemaProperties(ctx context.Context, objectType string, name
 	}
 	sctx, cancel := context.WithTimeout(ctx, nestedSchemaWait)
 	defer cancel()
-	entry, err := p.schema(sctx)
+	entry, err := p.budgetedSchema(sctx)
 	if err != nil || entry.dims == nil {
 		return nil
 	}

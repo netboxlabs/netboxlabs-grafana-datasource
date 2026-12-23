@@ -40,12 +40,13 @@ func (p *Provider) namesWait() time.Duration {
 	return namesWaitBudget
 }
 
-// schemaBudgetKey carries a Changes call's schema budget on its context.
+// schemaBudgetKey carries a call's schema budget on its context.
 type schemaBudgetKey struct{}
 
-// schemaBudget is the one namesWait a Changes call has for waiting on the
-// cached OpenAPI schema, across every read that consults it: the scope lookup's
-// name-filter check, the Changed-fields check and the diffs' relation lookup.
+// schemaBudget is the one namesWait a call has for waiting on the cached
+// OpenAPI schema, across every read that consults it: in Changes the scope
+// lookup's name-filter check, the Changed-fields check and the diffs'
+// relation lookup, and in Query the nested columns' and the filter check.
 // The schema is one shared flight, so on a cold or refetching schema those
 // waits would otherwise stack, one namesWait each. Each wait is charged the time
 // it took; once the budget is spent the later waits give up at once and their
@@ -59,15 +60,15 @@ type schemaBudget struct {
 	spentLogged bool
 }
 
-// withSchemaBudget gives a Changes call its schema budget.
+// withSchemaBudget gives a call (Changes, Query) its schema budget.
 func (p *Provider) withSchemaBudget(ctx context.Context) context.Context {
 	return context.WithValue(ctx, schemaBudgetKey{}, &schemaBudget{left: p.namesWait()})
 }
 
 // budgetedSchema is p.schema waited on within what the call's schema budget has
 // left (also bounded by ctx), charging the wait to the budget. A cache hit
-// answers at once either way. Changes installs the budget; a caller without
-// one waits at most one namesWait.
+// answers at once either way. Changes and Query install the budget; a caller
+// without one waits at most one namesWait.
 func (p *Provider) budgetedSchema(ctx context.Context) (schemaCacheEntry, error) {
 	b, _ := ctx.Value(schemaBudgetKey{}).(*schemaBudget)
 	if b == nil {
@@ -102,7 +103,7 @@ func logSchemaBudgetSpent(b *schemaBudget) {
 	b.spentLogged = true
 	b.mu.Unlock()
 	if first {
-		log.DefaultLogger.Debug("netbox: the call's schema wait budget is used up; related objects named through the schema stay ids (generic relations are still named)")
+		log.DefaultLogger.Debug("netbox: the call's schema wait budget is used up; what the schema would settle goes without it")
 	}
 }
 

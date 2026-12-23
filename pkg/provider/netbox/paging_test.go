@@ -322,7 +322,7 @@ func TestQuery_HugeUnfilteredResult_TellsTheUserToFilter(t *testing.T) {
 
 	t.Run("huge but filtered", func(t *testing.T) {
 		nb := newRecordingNetBox(t, 10, intp(12936080))
-		res, err := nb.provider().Query(context.Background(), provider.QuerySpec{
+		res, err := declareFilters(nb.provider(), "dcim/interfaces", "device").Query(context.Background(), provider.QuerySpec{
 			ObjectType: "dcim/interfaces",
 			Filters:    []provider.Filter{{Field: "device", Value: "leaf-01"}},
 			Limit:      10,

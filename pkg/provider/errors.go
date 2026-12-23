@@ -50,6 +50,16 @@ const (
 	// query reads (IDs of at most MaxIDs). Each batch of them is a request, so
 	// the list is refused before any is sent.
 	ErrorKindTooManyIDs ErrorKind = "too-many-ids"
+	// ErrorKindUnknownFilter is a filter the upstream doesn't list for the
+	// object type (Filter, ObjectType), refused before sending where an ignored
+	// filter would widen the answer rather than fail it: NetBox answers a query
+	// parameter it doesn't know with every row.
+	ErrorKindUnknownFilter ErrorKind = "unknown-filter"
+	// ErrorKindNotAFilter is a parameter that pages or shapes the upstream's
+	// answer (ordering, offset, brief) given as a filter where it would cost
+	// the answer rows (Filter, ObjectType): with no filter beside it, as it
+	// narrows nothing, or one that skips rows or strips what is read.
+	ErrorKindNotAFilter ErrorKind = "not-a-filter"
 	// ErrorKindUpstream is any other identified upstream refusal. Status carries
 	// the code; there is nothing more specific to say.
 	ErrorKindUpstream ErrorKind = "upstream"
@@ -139,10 +149,17 @@ type UpstreamError struct {
 	Kind ErrorKind
 	// Status is the upstream HTTP status when there was one, 0 otherwise.
 	Status int
-	// ObjectType is set only for ErrorKindUnknownObjectType: the type the user
-	// asked for. Providers must bound it — it is free text from the query editor
-	// and lands in a toast.
+	// ObjectType is set for ErrorKindUnknownObjectType, the type the user asked
+	// for, and for ErrorKindUnknownFilter and ErrorKindNotAFilter, the type the
+	// filter is on. Providers
+	// must bound it — it is free text from the query editor and lands in a
+	// toast.
 	ObjectType string
+	// Filter is set only for ErrorKindUnknownFilter and ErrorKindNotAFilter:
+	// the query parameter as it
+	// would have been sent (field, with __<operator> when there is one). It is
+	// free text from the query editor, so the plugin layer bounds it.
+	Filter string
 	// KnownTypes is set only for ErrorKindUnknownObjectType: how many types the
 	// instance does report, so the message can say how far off the input was.
 	KnownTypes int

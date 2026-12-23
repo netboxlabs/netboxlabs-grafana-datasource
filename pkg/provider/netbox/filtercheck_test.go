@@ -205,7 +205,8 @@ type scopeFake struct {
 	schemaDelay               time.Duration // before answering a schema read
 	refetchDelay              time.Duration // before answering a schema read after the first
 	refetchStatus             int           // other than 0, refuses a schema read after the first
-	cursor                    bool          // the provider pages by cursor: a probe with start isn't counted
+	cursor                    bool          // the provider pages its listings by cursor
+	oldNetBox                 bool          // NetBox before 4.6: start is ignored, and every answer counted
 }
 
 // scopeFakeCounts is what a scopeFake counts: listings, schema reads, the
@@ -266,9 +267,17 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 		}
 		return rows, others, filtered, http.StatusOK, ""
 	}
+	// firstOf is the first of rows by the order NetBox answers in: by primary
+	// key when it pages by cursor, else in its own order, here the reverse.
+	firstOf := func(q url.Values, rows uint8) int {
+		if q.Has(startParam) && !f.oldNetBox {
+			return bits.TrailingZeros8(rows)
+		}
+		return 7 - bits.LeadingZeros8(rows)
+	}
 	listing := func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if prop := q.Get(fieldsParam); !q.Has("brief") && q.Get("limit") == "1" && prop != "" && prop != "id" {
+		if prop, read := strings.CutPrefix(q.Get(fieldsParam), "id,"); read && !q.Has("brief") && q.Get("limit") == "1" {
 			// The check reading one row's field: the first row matched.
 			c.rowReads.Add(1)
 			rows, _, _, code, _ := match(q)
@@ -276,7 +285,7 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 				_, _ = w.Write([]byte(`{"next":null,"results":[]}`))
 				return
 			}
-			i := bits.TrailingZeros8(rows)
+			i := firstOf(q, rows)
 			fields := []string{}
 			for k := range q {
 				name, cf := strings.CutPrefix(k, "cf_")
@@ -299,7 +308,10 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 			if prop == "custom_fields" {
 				row = `"custom_fields":{` + row + `}`
 			}
-			_, _ = fmt.Fprintf(w, `{"count":1,"next":null,"results":[{%s}]}`, row)
+			if row != "" {
+				row = "," + row
+			}
+			_, _ = fmt.Fprintf(w, `{"next":null,"results":[{"id":%d%s}]}`, i+1, row)
 			return
 		}
 		if !q.Has("brief") {
@@ -320,12 +332,8 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 			_, _ = fmt.Fprintf(w, `{%q:["Select a valid choice."]}`, blamed)
 			return
 		}
-		cursor := q.Has(startParam)
-		if !cursor {
-			c.counted.Add(1)
-			if !filtered {
-				c.wholes.Add(1)
-			}
+		if !filtered {
+			c.wholes.Add(1)
 		}
 		count := bits.OnesCount8(rows)
 		switch {
@@ -334,20 +342,21 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 		case f.drift && others:
 			count += 2 * int(n)
 		}
-		if cursor {
-			// No count, and the first row if any, by primary key: NetBox pages
-			// by cursor. Rows added meanwhile come after the five.
-			results := ""
-			switch {
-			case count > 0 && rows != 0:
-				results = fmt.Sprintf(`{"id":%d}`, bits.TrailingZeros8(rows)+1)
-			case count > 0:
-				results = `{"id":100}`
-			}
+		// The first row if any: rows added meanwhile come after the five.
+		results := ""
+		switch {
+		case count > 0 && rows != 0:
+			results = fmt.Sprintf(`{"id":%d}`, firstOf(q, rows)+1)
+		case count > 0:
+			results = `{"id":100}`
+		}
+		if q.Has(startParam) && !f.oldNetBox {
+			// No count: NetBox pages by cursor.
 			_, _ = fmt.Fprintf(w, `{"next":null,"results":[%s]}`, results)
 			return
 		}
-		_, _ = fmt.Fprintf(w, `{"count":%d,"next":null,"results":[]}`, count)
+		c.counted.Add(1)
+		_, _ = fmt.Fprintf(w, `{"count":%d,"next":null,"results":[%s]}`, count, results)
 	}
 	mux.HandleFunc("/api/ipam/ip-addresses/", listing)
 	mux.HandleFunc("/api/dcim/devices/", listing)
@@ -617,7 +626,7 @@ func TestResolveScope_RowsAddedMeanwhileDontRefuseANegation(t *testing.T) {
 				t.Errorf("cursor %v, %s__%s: err = %v, want the scope listed", cursor, f.Field, f.Operator, err)
 			}
 			if n := c.wholes.Load(); n != 0 {
-				t.Errorf("cursor %v, %s__%s: every row was counted %d times, want none", cursor, f.Field, f.Operator, n)
+				t.Errorf("cursor %v, %s__%s: the whole table was read %d times, want none", cursor, f.Field, f.Operator, n)
 			}
 		}
 	}
@@ -625,8 +634,8 @@ func TestResolveScope_RowsAddedMeanwhileDontRefuseANegation(t *testing.T) {
 
 // A filter NetBox applies answers a value no row holds with no rows, which
 // settles it once rows are known to exist. That is kept, so the whole table
-// is counted once for every filter asked about meanwhile.
-func TestQuery_CountsEveryRowOnceForAWhile(t *testing.T) {
+// is read once for every filter asked about meanwhile.
+func TestQuery_ReadsTheWholeTableOnceForAWhile(t *testing.T) {
 	p, c := scopeFake{}.start(t)
 	for _, filters := range [][]provider.Filter{
 		{{Field: "cf_owner_ref", Value: "acme"}},
@@ -637,38 +646,7 @@ func TestQuery_CountsEveryRowOnceForAWhile(t *testing.T) {
 		}
 	}
 	if n := c.wholes.Load(); n != 1 {
-		t.Errorf("every row was counted %d times, want once", n)
-	}
-}
-
-// A boolean filter splits the rows between true and false. It is refused
-// only when both answer every row or more, as an ignored filter's do while
-// rows are added. Both over half but short of every row points both ways: a
-// boolean NetBox applies (rows added on both sides, or a false that keeps
-// every row), or one it ignores as rows go. It is sent.
-func TestPositiveVerdict_BooleanAnswers(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		answers map[string]int // by the value of flag; "" is every row
-		want    verdict
-	}{
-		{"applied, a clear split", map[string]int{"": 100, probeValue: 100, "true": 30, "false": 70}, verdictApplied},
-		{"applied, rows added to both sides", map[string]int{"": 100, probeValue: 100, "true": 51, "false": 51}, verdictUnknown},
-		{"applied, false keeps every row", map[string]int{"": 100, probeValue: 100, "true": 80, "false": 100}, verdictUnknown},
-		{"ignored", map[string]int{"": 100, probeValue: 100, "true": 100, "false": 100}, verdictIgnored},
-		{"ignored, rows added", map[string]int{"": 100, probeValue: 100, "true": 101, "false": 102}, verdictIgnored},
-		{"ignored, rows removed", map[string]int{"": 100, probeValue: 100, "true": 99, "false": 100}, verdictUnknown},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = fmt.Fprintf(w, `{"count":%d,"next":null,"results":[]}`, tc.answers[r.URL.Query().Get("flag")])
-			}))
-			t.Cleanup(srv.Close)
-			p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
-			if got := p.positiveVerdict(context.Background(), "dcim/devices", "flag"); got != tc.want {
-				t.Errorf("verdict = %d, want %d", got, tc.want)
-			}
-		})
+		t.Errorf("the whole table was read %d times, want once", n)
 	}
 }
 
@@ -840,9 +818,10 @@ func TestQuery_SchemaReadAgainStillJudges(t *testing.T) {
 	}
 }
 
-// An answer NetBox couldn't give is kept a short while only (schemaRetryTTL),
-// so a filter it ignores isn't sent unchecked for long after a failure. One
-// it gave is kept for cacheTTL.
+// An answer NetBox couldn't give, a request failing, is kept a short while
+// only (schemaRetryTTL), so a filter it ignores isn't sent unchecked for long
+// after a failure. One it gave, or was too slow to give, is kept for
+// cacheTTL: the reads that took too long aren't sent again each minute.
 func TestQuery_KeepsAnAnswerNetBoxCouldntGiveBriefly(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -851,10 +830,12 @@ func TestQuery_KeepsAnAnswerNetBoxCouldntGiveBriefly(t *testing.T) {
 		longer, within time.Duration
 	}{
 		{"failing", scopeFake{probeStatus: http.StatusInternalServerError}, "tennant", 0, schemaRetryTTL},
+		{"too slow", scopeFake{probeDelay: 300 * time.Millisecond}, "tennant", schemaRetryTTL, cacheTTL},
 		{"answering", scopeFake{}, "cf_owner_ref", schemaRetryTTL, cacheTTL},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _ := tc.fake.start(t)
+			p.requestTimeout = 100 * time.Millisecond
 			if _, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: []provider.Filter{{Field: tc.filter, Value: "acme"}}}); err != nil {
 				t.Fatalf("err = %v, want the listing to run", err)
 			}
@@ -872,11 +853,11 @@ func TestQuery_KeepsAnAnswerNetBoxCouldntGiveBriefly(t *testing.T) {
 	}
 }
 
-// With cursor paging, a parameter is judged by the first row, by primary key,
-// of each answer. One NetBox ignores answers every value with the first of
-// every row; one it applies answers the value no row holds, or true or false,
-// with no rows or another first row. A first row removed meanwhile reads as
-// applied, and the filter is sent.
+// A parameter is judged by the first row, by primary key, of each answer.
+// One NetBox ignores answers every value with the first of every row; one it
+// applies answers the value no row holds, or true or false, with no rows or
+// another first row. A first row removed meanwhile reads as applied, and the
+// filter is sent.
 func TestFirstRowVerdict(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -903,7 +884,7 @@ func TestFirstRowVerdict(t *testing.T) {
 				_, _ = fmt.Fprintf(w, `{"next":null,"results":[%s]}`, results)
 			}))
 			t.Cleanup(srv.Close)
-			p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second}, WithCursorPaging(true))
+			p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
 			if got := p.positiveVerdict(context.Background(), "dcim/devices", "flag"); got != tc.want {
 				t.Errorf("verdict = %d, want %d", got, tc.want)
 			}
@@ -935,29 +916,61 @@ func TestPositiveVerdict_A400NamingAnotherParameter(t *testing.T) {
 	}
 }
 
-// With cursor paging on, NetBox isn't asked to count anything the check can
-// tell from rows: a filter NetBox applies, a boolean among them, and one it
-// ignores are told apart by first rows, uncounted, and the rows that exist
-// are seen without a count. A negation counts only what its positive form
-// matches, never the whole table.
-func TestQuery_CursorPagingProbesWithoutCounting(t *testing.T) {
-	p, c := scopeFake{cursor: true}.start(t)
-	_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: []provider.Filter{
-		{Field: "cf_owner_ref", Value: "acme"}, {Field: "cf_flag", Value: "true"},
-		{Field: "cf_rack_u", Operator: "n", Value: "3"}, {Field: "cf_color", Operator: "nisw", Value: "acme"},
-	}})
-	if err != nil {
-		t.Fatalf("err = %v, want the listing to run", err)
+// The check reads first rows from start=0, so NetBox 4.6 and later, paging
+// by cursor, counts nothing for it, whether the data source pages its own
+// listings by cursor or not: not a filter NetBox applies, a boolean among
+// them, a negation, a __n beside a case-blind filter, nor one it ignores.
+func TestQuery_TheCheckCountsNothing(t *testing.T) {
+	for _, cursor := range []bool{false, true} {
+		p, c := scopeFake{cursor: cursor}.start(t)
+		_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: []provider.Filter{
+			{Field: "cf_owner_ref", Value: "acme"}, {Field: "cf_flag", Value: "true"},
+			{Field: "cf_rack_u", Operator: "n", Value: "3"}, {Field: "cf_color", Operator: "nisw", Value: "acme"},
+			{Field: "serial", Operator: "n", Value: "Acme"},
+		}})
+		if err != nil {
+			t.Fatalf("cursor %v: err = %v, want the listing to run", cursor, err)
+		}
+		for _, f := range []provider.Filter{{Field: "tennant", Value: "acme"}, {Field: "cf_owner_ref", Operator: "n", Value: "Acme"}} {
+			_, err = p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: []provider.Filter{f}})
+			if u := provider.Classify(err); u == nil || u.Filter != f.Field+map[string]string{"": "", "n": "__n"}[f.Operator] {
+				t.Errorf("cursor %v: err = %v, want %s refused", cursor, err, f.Field)
+			}
+		}
+		if n := c.counted.Load(); n != 0 {
+			t.Errorf("cursor %v: NetBox counted %d of the check's reads, want none", cursor, n)
+		}
 	}
-	_, err = p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: []provider.Filter{{Field: "tennant", Value: "acme"}}})
-	if u := provider.Classify(err); u == nil || u.Filter != "tennant" {
-		t.Errorf("err = %v, want tennant refused", err)
-	}
-	if n := c.counted.Load(); n != 0 {
-		t.Errorf("NetBox counted %d of the check's requests, want none", n)
-	}
-	if n := c.wholes.Load(); n != 0 {
-		t.Errorf("NetBox counted every row %d times, want none", n)
+}
+
+// NetBox before 4.6 ignores start, as any parameter it doesn't know, and
+// answers counted, in its own order: the check judges by first rows all the
+// same.
+func TestQuery_AnOlderNetBoxIsJudgedAlike(t *testing.T) {
+	for _, tc := range []struct {
+		filter provider.Filter
+		param  string // refused; "" for sent
+	}{
+		{provider.Filter{Field: "cf_owner_ref", Value: "acme"}, ""},
+		{provider.Filter{Field: "cf_flag", Value: "true"}, ""},
+		{provider.Filter{Field: "cf_rack_u", Operator: "n", Value: "3"}, ""},
+		{provider.Filter{Field: "serial", Operator: "n", Value: "Acme"}, ""},
+		{provider.Filter{Field: "tennant", Value: "acme"}, "tennant"},
+		{provider.Filter{Field: "cf_flag", Operator: "n", Value: "true"}, "cf_flag__n"},
+		{provider.Filter{Field: "cf_owner_ref", Operator: "n", Value: "Acme"}, "cf_owner_ref__n"},
+	} {
+		p, c := scopeFake{oldNetBox: true}.start(t)
+		_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: []provider.Filter{tc.filter}})
+		u := provider.Classify(err)
+		switch {
+		case tc.param == "" && err != nil:
+			t.Errorf("%v: err = %v, want the listing to run", tc.filter, err)
+		case tc.param != "" && (u == nil || u.Filter != tc.param):
+			t.Errorf("%v: err = %v, want %s refused", tc.filter, err, tc.param)
+		}
+		if c.counted.Load() == 0 {
+			t.Errorf("%v: nothing was counted, want an older NetBox to count", tc.filter)
+		}
 	}
 }
 

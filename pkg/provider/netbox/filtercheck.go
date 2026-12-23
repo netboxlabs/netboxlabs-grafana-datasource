@@ -52,23 +52,24 @@ func (p *Provider) checkScopeFilters(ctx context.Context, objectType string, fil
 //     also takes in a parameter an upgrade added since the schema was read.
 //
 // A row that sends nothing isn't judged. Filters are judged in order, and the
-// first NetBox ignores is refused. Every question is put to NetBox at once,
-// and the call waits for the answers at most namesWait between them: past
-// it, the rest are sent unchecked, and the questions carry on to fill the
-// cache for the next call (askIgnored).
+// first NetBox ignores is refused.
 //
-// The check can only refuse what it can see. A schema not ready within the
-// call's schema budget (budgetedSchema), or one that doesn't list the
-// endpoint, leaves every filter to be asked about, and a filter NetBox's
-// answers can't settle is sent: a cold or failing read must not fail a rule
-// that may be right. The schema read carries on past the budget and fills the
-// cache, so the next evaluation is judged by it; one that fails holds the
-// check off it for schemaRetryTTL rather than being asked for again on every
-// evaluation (schemaFailedRecently).
+// The check waits at most namesWait, the schema read and NetBox's answers
+// together: a cold, slow or failing NetBox must not hold a query, nor fail a
+// rule that may be right. Every question is put at once, a cf_ one before
+// the schema is waited on, and each runs apart from the call (askIgnored): one
+// not answered in time is sent unchecked, and its answer is kept for the next
+// call. A schema still being read when the wait ends sends the filters it
+// would list unchecked; its read carries on and fills the cache, so the next
+// call is judged by it. A schema that can't be read, or doesn't list the
+// endpoint, leaves every filter to be asked about, and one that failed holds
+// off its own reading for schemaRetryTTL (schemaFailedRecently).
 func (p *Provider) checkFilters(ctx context.Context, objectType string, filters []provider.Filter) error {
+	deadline := time.Now().Add(p.namesWait())
 	type param struct {
 		key    string
 		values []string
+		flight *filterFlight
 	}
 	var params []param
 	var named bool
@@ -77,28 +78,36 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 		if !ok || responseParam(key) {
 			continue
 		}
-		params = append(params, param{key, values})
-		named = named || !strings.HasPrefix(key, cfPrefix)
+		q := param{key: key, values: values}
+		if strings.HasPrefix(key, cfPrefix) {
+			q.flight = p.askIgnored(ctx, objectType, key, values)
+		} else {
+			named = true
+		}
+		params = append(params, q)
 	}
-	var declared map[string]bool
-	if named && !p.schemaFailedRecently(ctx) {
-		if entry, err := p.budgetedSchema(ctx); err == nil {
-			declared = entry.params[objectType]
+	if named {
+		var declared map[string]bool
+		slow := false
+		if !p.schemaFailedRecently(ctx) {
+			sctx, cancel := context.WithDeadline(ctx, deadline)
+			entry, err := p.budgetedSchema(sctx)
+			cancel()
+			switch {
+			case err == nil:
+				declared = entry.params[objectType]
+			case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
+				slow = true
+			}
+		}
+		for i, q := range params {
+			if q.flight == nil && !declared[q.key] && !slow {
+				params[i].flight = p.askIgnored(ctx, objectType, q.key, q.values)
+			}
 		}
 	}
-	type asked struct {
-		key    string
-		flight *filterFlight
-	}
-	var questions []asked
 	for _, q := range params {
-		if !declared[q.key] {
-			questions = append(questions, asked{q.key, p.askIgnored(ctx, objectType, q.key, q.values)})
-		}
-	}
-	deadline := time.Now().Add(p.namesWait())
-	for _, q := range questions {
-		if q.flight.wait(ctx, deadline) {
+		if q.flight != nil && q.flight.wait(ctx, deadline) {
 			return &unknownFilterError{objectType: objectType, param: q.key}
 		}
 	}
@@ -109,7 +118,7 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 // than filtering it (nonFilterParams, startParam).
 func responseParam(key string) bool { return nonFilterParams[key] || key == startParam }
 
-// probeValue is a filter value no NetBox row holds (positiveIgnored).
+// probeValue is a filter value no NetBox row holds (positiveVerdict).
 const probeValue = "gfds-probe-7c1e9a"
 
 // negatedLookups maps each negated lookup NetBox builds to its positive form,
@@ -117,7 +126,7 @@ const probeValue = "gfds-probe-7c1e9a"
 var negatedLookups = map[string]string{"n": "", "nic": "ic", "nie": "ie", "nisw": "isw", "niew": "iew"}
 
 // askIgnored asks NetBox whether it ignores the parameter key, sent with
-// values, on objectType's list endpoint: positiveIgnored, or negationIgnored
+// values, on objectType's list endpoint: positiveVerdict, or negationVerdict
 // for a negated lookup. Each request is one brief row, read for its count.
 //
 // The answer comes as a flight: one already landed for a kept answer, else
@@ -125,13 +134,11 @@ var negatedLookups = map[string]string{"n": "", "nic": "ic", "nie": "ie", "nisw"
 // runs apart from the caller, bounded by objectTypeFetchBudget, so it lands
 // in the cache even after the caller has stopped waiting (filterFlight.wait).
 //
-// Only answers that settle it refuse anything. A failed request or one that
-// runs out of time can't say, and the filter is sent; so is one the rows as
-// they stand can't tell from one NetBox applies (no rows at all, a negation
-// whose value none holds), since it narrows nothing NetBox would have
-// narrowed, and the next call asks again. A settled answer is kept for
-// cacheTTL per branch (a negation's per value too), so a rule refused on every
-// evaluation doesn't ask again each time.
+// Only an answer that NetBox ignores it refuses anything (verdict). An answer
+// either way is kept for cacheTTL per branch (a negation's per value too), so
+// a rule refused on every evaluation doesn't ask again each time; one NetBox
+// can't give is kept for schemaRetryTTL; one the rows as they stand can't
+// give isn't kept.
 func (p *Provider) askIgnored(ctx context.Context, objectType, key string, values []string) *filterFlight {
 	ctx, branch := p.client.pinBranch(ctx)
 	positive, negated := positiveParam(key)
@@ -157,27 +164,51 @@ func (p *Provider) askIgnored(ctx context.Context, objectType, key string, value
 	go func() {
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.objectTypeFetchBudget())
 		defer cancel()
-		var ignored, settled bool
+		var v verdict
 		if negated {
-			ignored, settled = p.negationIgnored(fctx, objectType, key, positive, values)
+			v = p.negationVerdict(fctx, objectType, key, positive, values)
 		} else {
-			ignored, settled = p.positiveIgnored(fctx, objectType, key)
+			v = p.positiveVerdict(fctx, objectType, key)
+		}
+		var keep time.Duration
+		switch v {
+		case verdictApplied, verdictIgnored:
+			keep = cacheTTL
+		case verdictUnknown:
+			keep = schemaRetryTTL
 		}
 		p.mu.Lock()
 		delete(p.filterFlights, cacheKey)
-		if settled {
+		if keep > 0 {
 			if p.ignoredParams == nil {
 				p.ignoredParams = map[string]ignoredParam{}
 			}
 			dropExpired(p.ignoredParams, time.Now(), func(v ignoredParam) time.Time { return v.until })
-			p.ignoredParams[cacheKey] = ignoredParam{ignored: ignored, until: time.Now().Add(cacheTTL)}
+			p.ignoredParams[cacheKey] = ignoredParam{ignored: v == verdictIgnored, until: time.Now().Add(keep)}
 		}
 		p.mu.Unlock()
-		f.ignored = ignored && settled
+		f.ignored = v == verdictIgnored
 		close(f.done)
 	}()
 	return f
 }
+
+// verdict is what NetBox's answers say of a parameter.
+type verdict int
+
+const (
+	// verdictOpen is an answer the rows as they stand can't give: there are
+	// none, or none holds the value a negation names. The filter narrows
+	// nothing NetBox would have, so it is sent, and the next call asks again.
+	verdictOpen verdict = iota
+	// verdictUnknown is an answer NetBox can't give: a request failed or ran
+	// out of time, or the answers point both ways. The filter is sent.
+	verdictUnknown
+	// verdictApplied is NetBox applying the parameter.
+	verdictApplied
+	// verdictIgnored is NetBox ignoring it.
+	verdictIgnored
+)
 
 // filterFlight is one askIgnored question; ignored is set before done closes.
 type filterFlight struct {
@@ -206,75 +237,83 @@ func (f *filterFlight) wait(ctx context.Context, deadline time.Time) bool {
 	}
 }
 
-// ignoredParam is askIgnored's settled answer about one parameter.
+// ignoredParam is askIgnored's kept answer about one parameter.
 type ignoredParam struct {
 	ignored bool
 	until   time.Time
 }
 
-// positiveIgnored reports whether NetBox ignores key, a parameter that isn't
-// a negation, and whether its answers settle it.
+// positiveVerdict is what NetBox's answers say of key, a parameter that isn't
+// a negation.
 //
 // NetBox answers a parameter it ignores with every row, whatever the value.
 // One it applies answers a value no row holds (probeValue) with 400, as it
-// validates the value, or with no rows, which settles it once rows are known
-// to exist (rowsExist). An answer of at most half of every row settles it as
-// applied too. Half, not none: the requests aren't one snapshot, and rows
-// added or removed between them mustn't read as an answer.
+// validates the value, or with no rows, which says so once rows are known to
+// exist (rowsExist). An answer of at most half of every row says so too.
+// Half, not none: the requests aren't one snapshot, and rows added or removed
+// between them mustn't read as an answer.
 //
 // A boolean filter drops a value it can't read and answers every row too, so
-// true and false are sent next. Either answering at most half settles it as
-// applied, and both answering every row or more, as rows are added, as
-// ignored. Both over half but not every row is a boolean NetBox applies (one
-// whose false keeps every row, or with rows added on both sides), or one it
-// ignores as rows go: that can't settle it.
-func (p *Provider) positiveIgnored(ctx context.Context, objectType, key string) (ignored, settled bool) {
+// true and false are sent next. Either answering at most half is NetBox
+// applying it, and both answering every row or more, as rows are added, is
+// NetBox ignoring it. Both over half but short of every row points both
+// ways: a boolean NetBox applies (one whose false keeps every row, or with
+// rows added on both sides), or one it ignores as rows go.
+func (p *Provider) positiveVerdict(ctx context.Context, objectType, key string) verdict {
 	n, invalid, ok := p.probeCount(ctx, objectType, url.Values{key: {probeValue}})
-	if !ok {
-		return false, false
-	}
-	if invalid {
-		return false, true
-	}
-	if n == 0 {
-		return false, p.rowsExist(ctx, objectType)
+	switch {
+	case !ok:
+		return verdictUnknown
+	case invalid:
+		return verdictApplied
+	case n == 0:
+		return p.rowsExist(ctx, objectType)
 	}
 	total, invalid, ok := p.probeCount(ctx, objectType, url.Values{})
-	if !ok || invalid || total == 0 {
-		return false, false
-	}
-	if 2*n <= total {
-		return false, true
+	switch {
+	case !ok || invalid:
+		return verdictUnknown
+	case total == 0:
+		return verdictOpen
+	case 2*n <= total:
+		return verdictApplied
 	}
 	every := true
 	for _, v := range []string{"true", "false"} {
 		n, invalid, ok := p.probeCount(ctx, objectType, url.Values{key: {v}})
-		if !ok {
-			return false, false
-		}
-		if invalid || 2*n <= total {
-			return false, true
+		switch {
+		case !ok:
+			return verdictUnknown
+		case invalid || 2*n <= total:
+			return verdictApplied
 		}
 		every = every && n >= total
 	}
-	return every, every
+	if every {
+		return verdictIgnored
+	}
+	return verdictUnknown
 }
 
-// rowsExist reports whether objectType's list endpoint has any row, from a
-// count of every row. That it has is kept for cacheTTL per branch, as rows
-// seldom all go; that it has none, or can't say, isn't kept.
-func (p *Provider) rowsExist(ctx context.Context, objectType string) bool {
+// rowsExist is verdictApplied when objectType's list endpoint has any row,
+// from a count of every row: a parameter that answered no rows is applied.
+// That it has is kept for cacheTTL per branch, as rows seldom all go; that it
+// has none (verdictOpen), or a count that failed (verdictUnknown), isn't.
+func (p *Provider) rowsExist(ctx context.Context, objectType string) verdict {
 	ctx, branch := p.client.pinBranch(ctx)
 	key := branch + "\x00" + objectType
 	p.mu.Lock()
 	until, ok := p.rowsSeenUntil[key]
 	p.mu.Unlock()
 	if ok && time.Now().Before(until) {
-		return true
+		return verdictApplied
 	}
 	n, invalid, ok := p.probeCount(ctx, objectType, url.Values{})
-	if !ok || invalid || n == 0 {
-		return false
+	switch {
+	case !ok || invalid:
+		return verdictUnknown
+	case n == 0:
+		return verdictOpen
 	}
 	p.mu.Lock()
 	if p.rowsSeenUntil == nil {
@@ -283,35 +322,37 @@ func (p *Provider) rowsExist(ctx context.Context, objectType string) bool {
 	dropExpired(p.rowsSeenUntil, time.Now(), func(until time.Time) time.Time { return until })
 	p.rowsSeenUntil[key] = time.Now().Add(cacheTTL)
 	p.mu.Unlock()
-	return true
+	return verdictApplied
 }
 
-// negationIgnored reports whether NetBox ignores key, a negated lookup sent
-// with values, whose positive form is positive, and whether its answers
-// settle it.
+// negationVerdict is what NetBox's answers say of key, a negated lookup sent
+// with values, whose positive form is positive.
 //
-// A negation can't be asked as positiveIgnored asks: on a value no row holds
+// A negation can't be asked as positiveVerdict asks: on a value no row holds
 // it answers every row whether NetBox applies it or not. So it is asked with
 // its own values. The positive form is sent first: when no row matches it,
-// the negation excludes nothing, and its answers can't settle it. Then the
-// two are sent together. Applied, the negation drops every row the positive
-// form matches, so together they match none; ignored, they match the positive
-// form's rows. One request is one snapshot, so rows added or removed meanwhile
-// can't make one read as the other. A 400 there is the negation's, as the
-// positive form alone was taken: NetBox reads it.
-func (p *Provider) negationIgnored(ctx context.Context, objectType, key, positive string, values []string) (ignored, settled bool) {
+// the negation excludes nothing, and the rows can't say (verdictOpen). Then
+// the two are sent together. Applied, the negation drops every row the
+// positive form matches, so together they match none; ignored, they match
+// the positive form's rows. One request is one snapshot, so rows added or
+// removed meanwhile can't make one read as the other. A 400 there is the
+// negation's, as the positive form alone was taken: NetBox reads it.
+func (p *Provider) negationVerdict(ctx context.Context, objectType, key, positive string, values []string) verdict {
 	m, invalid, ok := p.probeCount(ctx, objectType, url.Values{positive: values})
-	if !ok || invalid || m == 0 {
-		return false, false
+	switch {
+	case !ok || invalid:
+		return verdictUnknown
+	case m == 0:
+		return verdictOpen
 	}
 	c, invalid, ok := p.probeCount(ctx, objectType, url.Values{positive: values, key: values})
-	if !ok {
-		return false, false
+	switch {
+	case !ok:
+		return verdictUnknown
+	case invalid || c == 0:
+		return verdictApplied
 	}
-	if invalid {
-		return false, true
-	}
-	return c > 0, true
+	return verdictIgnored
 }
 
 // probeCount is the count NetBox answers for q on objectType's list endpoint,

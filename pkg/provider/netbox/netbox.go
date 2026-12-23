@@ -113,7 +113,7 @@ type Provider struct {
 	// schemaFailedUntil is, per branch, when the last failed schema read
 	// stops holding off the filter check (schemaRetryTTL).
 	schemaFailedUntil map[string]time.Time
-	// ignoredParams is askIgnored's settled answers, by branch, object type
+	// ignoredParams is askIgnored's kept answers, by branch, object type
 	// and parameter.
 	ignoredParams map[string]ignoredParam
 	// filterFlights is the askIgnored question in progress for each of those,

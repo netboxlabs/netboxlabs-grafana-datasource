@@ -164,6 +164,7 @@ type scopeFake struct {
 	empty                     *atomic.Bool
 	drift                     bool
 	probeDelay                time.Duration // before answering each of the check's requests
+	schemaDelay               time.Duration // before answering a schema read
 }
 
 // scopeFakeCounts is what a scopeFake counts: listings, schema reads, the
@@ -191,6 +192,7 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 	var c scopeFakeCounts
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/schema/", func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(f.schemaDelay)
 		c.schemaReads.Add(1)
 		if s := status(f.schemaStatus); s != http.StatusOK {
 			w.WriteHeader(s)
@@ -487,22 +489,21 @@ func TestQuery_CountsEveryRowOnceForAWhile(t *testing.T) {
 
 // A boolean filter splits the rows between true and false. It is refused
 // only when both answer every row or more, as an ignored filter's do while
-// rows are added. Both over half but under every row is a boolean NetBox
-// applies (rows added on both sides, or a false that keeps every row), or
-// one it ignores as rows go, so it isn't settled: it is sent, and asked
-// again.
-func TestPositiveIgnored_BooleanAnswers(t *testing.T) {
+// rows are added. Both over half but short of every row points both ways: a
+// boolean NetBox applies (rows added on both sides, or a false that keeps
+// every row), or one it ignores as rows go. It is sent.
+func TestPositiveVerdict_BooleanAnswers(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
-		answers          map[string]int // by the value of flag; "" is every row
-		ignored, settled bool
+		name    string
+		answers map[string]int // by the value of flag; "" is every row
+		want    verdict
 	}{
-		{"applied, a clear split", map[string]int{"": 100, probeValue: 100, "true": 30, "false": 70}, false, true},
-		{"applied, rows added to both sides", map[string]int{"": 100, probeValue: 100, "true": 51, "false": 51}, false, false},
-		{"applied, false keeps every row", map[string]int{"": 100, probeValue: 100, "true": 80, "false": 100}, false, false},
-		{"ignored", map[string]int{"": 100, probeValue: 100, "true": 100, "false": 100}, true, true},
-		{"ignored, rows added", map[string]int{"": 100, probeValue: 100, "true": 101, "false": 102}, true, true},
-		{"ignored, rows removed", map[string]int{"": 100, probeValue: 100, "true": 99, "false": 100}, false, false},
+		{"applied, a clear split", map[string]int{"": 100, probeValue: 100, "true": 30, "false": 70}, verdictApplied},
+		{"applied, rows added to both sides", map[string]int{"": 100, probeValue: 100, "true": 51, "false": 51}, verdictUnknown},
+		{"applied, false keeps every row", map[string]int{"": 100, probeValue: 100, "true": 80, "false": 100}, verdictUnknown},
+		{"ignored", map[string]int{"": 100, probeValue: 100, "true": 100, "false": 100}, verdictIgnored},
+		{"ignored, rows added", map[string]int{"": 100, probeValue: 100, "true": 101, "false": 102}, verdictIgnored},
+		{"ignored, rows removed", map[string]int{"": 100, probeValue: 100, "true": 99, "false": 100}, verdictUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -510,11 +511,34 @@ func TestPositiveIgnored_BooleanAnswers(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
-			ignored, settled := p.positiveIgnored(context.Background(), "dcim/devices", "flag")
-			if ignored != tc.ignored || settled != tc.settled {
-				t.Errorf("ignored, settled = %v, %v, want %v, %v", ignored, settled, tc.ignored, tc.settled)
+			if got := p.positiveVerdict(context.Background(), "dcim/devices", "flag"); got != tc.want {
+				t.Errorf("verdict = %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+// While the schema is still being read when the wait ends, a filter it would
+// list is sent unchecked rather than asked about, so a cold start doesn't
+// ask NetBox about every filter while it builds the schema. A cf_ filter,
+// which the schema never lists, is asked about meanwhile. Once the schema is
+// in, the next query is judged by it.
+func TestQuery_SlowSchemaSendsNamedFiltersUnchecked(t *testing.T) {
+	p, c := scopeFake{schemaDelay: 600 * time.Millisecond}.start(t)
+	p.namesWaitOverride = 200 * time.Millisecond
+	_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices",
+		Filters: []provider.Filter{{Field: "tennant", Value: "acme"}, {Field: "cf_owner_reff", Value: "acme"}}})
+	if u := provider.Classify(err); u == nil || u.Filter != "cf_owner_reff" {
+		t.Fatalf("err = %v, want cf_owner_reff refused", err)
+	}
+	if n := c.probes.Load(); n != 4 {
+		t.Errorf("NetBox was asked %d times, want 4: about cf_owner_reff alone", n)
+	}
+	p.namesWaitOverride = 10 * time.Second
+	_, err = p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices",
+		Filters: []provider.Filter{{Field: "tennant", Value: "acme"}}})
+	if u := provider.Classify(err); u == nil || u.Filter != "tennant" {
+		t.Fatalf("err = %v, want tennant refused once the schema is in", err)
 	}
 }
 
@@ -588,8 +612,9 @@ func TestResolveScope_AsksAgainWhileNothingIsHeld(t *testing.T) {
 	}
 }
 
-// A NetBox that can't answer lets the filter through, and isn't taken at its
-// word: the next evaluation asks again.
+// A NetBox that can't answer lets the filter through, and isn't asked again
+// for schemaRetryTTL, so a NetBox failing or too slow to answer isn't asked
+// on every query.
 func TestResolveScope_LetsThroughWhenNetBoxCantSay(t *testing.T) {
 	p, c := scopeFake{probeStatus: http.StatusForbidden}.start(t)
 	for range 2 {
@@ -600,8 +625,8 @@ func TestResolveScope_LetsThroughWhenNetBoxCantSay(t *testing.T) {
 	if n := c.listings.Load(); n != 2 {
 		t.Errorf("the listing ran %d times, want 2", n)
 	}
-	if n := c.probes.Load(); n != 2 {
-		t.Errorf("NetBox was asked %d times, want 2: once per evaluation", n)
+	if n := c.probes.Load(); n != 1 {
+		t.Errorf("NetBox was asked %d times, want once", n)
 	}
 }
 

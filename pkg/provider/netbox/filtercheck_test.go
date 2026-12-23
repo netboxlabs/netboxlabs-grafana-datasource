@@ -283,7 +283,15 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 				if strings.Contains(name, "__") || (prop == "custom_fields") != cf {
 					continue
 				}
-				if v := f.filters[k].held(i); v != "" {
+				v := f.filters[k].held(i)
+				if _, exists := f.filters[k]; v == "" && exists && cf {
+					// A custom field without a filter still has a value.
+					v = `null`
+					if name == "blob" {
+						v = `""`
+					}
+				}
+				if v != "" {
 					fields = append(fields, fmt.Sprintf("%q:%s", name, v))
 				}
 			}
@@ -1056,6 +1064,8 @@ func TestQueryAndTopology_RefuseAFilterNetBoxWouldIgnore(t *testing.T) {
 		{"operator the field doesn't take", []provider.Filter{{Field: "tenant", Operator: "empty"}}, "tenant__empty"},
 		{"misspelled custom field", []provider.Filter{{Field: "cf_owner_reff", Value: "x"}}, "cf_owner_reff"},
 		{"negation of a misspelled field", []provider.Filter{{Field: "tennant", Operator: "n", Value: "acme"}}, "tennant__n"},
+		{"negation of a custom field with filtering off", []provider.Filter{{Field: "cf_muted", Operator: "n", Value: "alice"}}, "cf_muted__n"},
+		{"negation of a custom field holding empty text", []provider.Filter{{Field: "cf_blob", Operator: "n", Value: "alice"}}, "cf_blob__n"},
 	} {
 		for _, r := range deviceListingRuns {
 			t.Run(tc.name+"/"+r.name, func(t *testing.T) {

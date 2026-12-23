@@ -453,17 +453,16 @@ func (p *Provider) negationVerdict(ctx context.Context, objectType, key, positiv
 // row as it should. One row the positive form matches is read. Holding one of
 // the values exactly, it would have been dropped: the negation is ignored.
 // Holding other text, the two are asked again with that text, which it holds
-// exactly. Holding no text (a number, a reference, a choice, or a field it
-// doesn't have), the positive form matched it exactly: ignored.
+// exactly. Holding no text (a number, a reference, a choice, null, or a field
+// it doesn't have), the positive form matched it exactly, and holding empty
+// text, the positive form matched it as it matches every row: ignored.
 func (p *Provider) exactNegationVerdict(ctx context.Context, objectType, key, positive string, values []string) verdict {
 	held, text, ok := p.heldText(ctx, objectType, positive, url.Values{positive: values})
 	switch {
 	case !ok:
 		return verdictUnknown
-	case !text || slices.Contains(values, held):
+	case !text || held == "" || slices.Contains(values, held):
 		return verdictIgnored
-	case held == "":
-		return verdictUnknown
 	}
 	m, invalid, ok := p.probeCount(ctx, objectType, url.Values{positive: {held}}, "")
 	if !ok || invalid || m == 0 {
@@ -507,10 +506,11 @@ func (p *Provider) heldText(ctx context.Context, objectType, field string, q url
 		}
 		raw = cfs[cf]
 	}
-	if json.Unmarshal(raw, &held) != nil {
+	var s *string // nil for null, which a string would take as ""
+	if json.Unmarshal(raw, &s) != nil || s == nil {
 		return "", false, true
 	}
-	return held, true, true
+	return *s, true, true
 }
 
 // probe asks NetBox for one brief row of q on objectType's list endpoint. n

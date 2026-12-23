@@ -27,28 +27,32 @@ import (
 //
 //   - One that pages or shapes the response (nonFilterParams, startParam) is
 //     refused outright. NetBox takes it, but it narrows nothing.
-//   - A cf_<name> is judged against the custom-field list, because the schema
-//     never lists custom fields (customFieldScopeFilter).
-//   - Anything else against the parameters the endpoint declares in the schema
-//     (parseFilterSchema), so a lookup NetBox takes but the editor doesn't
-//     offer passes.
+//   - Anything but a cf_<name> against the parameters the endpoint declares
+//     in the schema (parseFilterSchema), so a lookup NetBox takes but the
+//     editor doesn't offer passes.
+//   - A cf_<name>, which the schema never lists, as customScopeFilterIgnored
+//     says.
 //
 // A row that sends nothing isn't judged. The schema's refusal comes first,
 // then the custom fields'.
 //
-// Both are cached, and the custom-field list holds only what the token may
-// see, so either can call a parameter unknown that NetBox applies: one added
-// by an upgrade since the schema was read, a field the token can't list. So a
-// filter they would refuse is refused only once NetBox confirms it ignores it
-// (netBoxIgnores).
+// The schema and the custom-field list are cached, and the list holds only
+// what the token may see, so either can call a parameter unknown that NetBox
+// applies: one added by an upgrade since the schema was read, a field the
+// token can't list. So a filter they would refuse is refused only once NetBox
+// confirms it ignores it (confirmIgnored). A negation can't be confirmed, and
+// stands on their word when they know the filter it negates: refused for up
+// to customFieldsRetryTTL after an admin makes a custom field filterable,
+// since a list that old is read again first, and up to schemaTTL after an
+// upgrade adds the negation to a filter the schema already had.
 //
 // The check can only refuse what it can see. A schema not ready within the
 // call's schema budget (budgetedSchema), or one that doesn't list the
-// endpoint, and a custom-field list that can't say, skip it, and the scope is
-// listed as before: a cold or failing read must not fail a rule that may be
-// right. The schema read carries on past the budget and fills the cache, so
-// the next evaluation is judged; one that fails is remembered for
-// schemaRetryTTL rather than asked for again on every evaluation.
+// endpoint, skips the schema's part, and the scope is listed as before: a cold
+// or failing read must not fail a rule that may be right. The schema read
+// carries on past the budget and fills the cache, so the next evaluation is
+// judged; one that fails holds this check off for schemaRetryTTL rather than
+// being asked for again on every evaluation (schemaFailedRecently).
 func (p *Provider) checkScopeFilters(ctx context.Context, objectType, model string, filters []provider.Filter) error {
 	var params []string
 	var custom []customScopeFilter
@@ -66,7 +70,7 @@ func (p *Provider) checkScopeFilters(ctx context.Context, objectType, model stri
 		}
 		params = append(params, key)
 	}
-	if len(params) > 0 {
+	if len(params) > 0 && !p.schemaFailedRecently(ctx) {
 		entry, err := p.budgetedSchema(ctx)
 		if declared := entry.params[objectType]; err == nil && len(declared) > 0 {
 			for _, k := range params {
@@ -83,16 +87,33 @@ func (p *Provider) checkScopeFilters(ctx context.Context, objectType, model stri
 		index, ok := p.customFieldList(ctx, func(index customFieldIndex) bool {
 			return slices.ContainsFunc(custom, func(c customScopeFilter) bool { return !customFieldScopeFilter(index, c, model) })
 		})
-		if ok {
-			for _, c := range custom {
-				listed := index.knows(c.column)
-				if !customFieldScopeFilter(index, c, model) && p.confirmIgnored(ctx, objectType, c.key, func(string) bool { return listed }) {
-					return &unknownFilterError{objectType: objectType, param: c.key}
-				}
+		for _, c := range custom {
+			if p.customScopeFilterIgnored(ctx, objectType, model, index, ok, c) {
+				return &unknownFilterError{objectType: objectType, param: c.key}
 			}
 		}
 	}
 	return nil
+}
+
+// customScopeFilterIgnored reports whether to refuse the custom-field filter
+// c, given the custom-field list (index, complete when listed is true).
+//
+// The list says which fields NetBox filters (customFieldScopeFilter), and an
+// exact match on one it filters is sent as it is. The lookups NetBox builds on
+// a field have changed between versions (before 4.7.4 a boolean takes none, not
+// even __empty, and before 4.4 text has no regex), so any other lookup is
+// confirmed with NetBox, as is anything the list would refuse or a list that
+// can't say (confirmIgnored). A negation can't be confirmed: one the list
+// allows is sent, since NetBox has built the same negations on each kind of
+// field in every version since 4.2.
+func (p *Provider) customScopeFilterIgnored(ctx context.Context, objectType, model string, index customFieldIndex, listed bool, c customScopeFilter) bool {
+	_, negated := negatedLookups[c.lookup]
+	if listed && customFieldScopeFilter(index, c, model) && (c.lookup == "" || negated) {
+		return false
+	}
+	known := listed && index.knows(c.column)
+	return p.confirmIgnored(ctx, objectType, c.key, func(string) bool { return known })
 }
 
 // probeValue is a filter value no NetBox row holds (netBoxIgnores).
@@ -102,12 +123,12 @@ const probeValue = "gfds-probe-7c1e9a"
 // "" for an exact match. NetBox builds both from one lookup map.
 var negatedLookups = map[string]string{"n": "", "nic": "ic", "nie": "ie", "nisw": "isw", "niew": "iew"}
 
-// confirmIgnored reports whether to refuse key, a parameter a cached source
-// (the schema, the custom-field list) says NetBox ignores, by asking NetBox
+// confirmIgnored reports whether to refuse key, by asking NetBox
 // (netBoxIgnores). A negated lookup can't be asked: on a value no row holds it
-// matches every row whether NetBox applies it or not. So when the source
-// knows the filter it negates (knows, given that filter's parameter), the
-// source's word stands; otherwise that filter is asked, and the negation is
+// matches every row whether NetBox applies it or not. So when the cached
+// source (the schema, the custom-field list) knows the filter it negates
+// (knows, given that filter's parameter), the source's word that NetBox
+// ignores key stands; otherwise that filter is asked, and the negation is
 // refused when NetBox ignores it.
 func (p *Provider) confirmIgnored(ctx context.Context, objectType, key string, knows func(positive string) bool) bool {
 	positive, negated := positiveParam(key)
@@ -230,13 +251,14 @@ func splitCustomFieldParam(key string) customScopeFilter {
 }
 
 // customFieldScopeFilter reports whether NetBox's filterset for model has the
-// custom-field parameter c, as NetBox builds them (NetBoxModelFilterSet and
-// CustomField.to_filter, read on 4.7.7, and every kind of field below but
+// custom-field parameter c, as NetBox 4.7.7 builds them (NetBoxModelFilterSet
+// and CustomField.to_filter, read there, and every kind of field below but
 // object measured there): a field it doesn't have isn't there; nor is one not
 // assigned to model, one with filtering disabled, or a JSON one, which NetBox
 // can't filter. __empty is never refused. Other lookups follow
 // customFieldLookups. A field the list doesn't place on any object type is
-// judged by name only.
+// judged by name only. Older NetBox builds fewer lookups; see
+// customScopeFilterIgnored.
 func customFieldScopeFilter(index customFieldIndex, c customScopeFilter, model string) bool {
 	if !index.knows(c.column) {
 		return false

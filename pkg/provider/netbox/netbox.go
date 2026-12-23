@@ -31,10 +31,10 @@ const cacheTTL = 5 * time.Minute
 // schema changes only on a NetBox upgrade, so this is much longer than cacheTTL.
 const schemaTTL = 30 * time.Minute
 
-// schemaRetryTTL is how long a failed schema read is remembered, so the
-// callers that run on every rule evaluation (a scope's filter check) don't
-// each ask NetBox to render the whole document again and wait for it. Every
-// schema reader already treats a failure as "can't say" and falls back.
+// schemaRetryTTL is how long a failed schema read holds off the scope filter
+// check (schemaFailedRecently), which runs on every rule evaluation, so it
+// doesn't ask NetBox to render the whole document again each time and wait for
+// it. The other schema readers read it again as they always have.
 const schemaRetryTTL = time.Minute
 
 // objectTypeFailureTTL is how long a FAILED read of the object-type map is
@@ -110,9 +110,9 @@ type Provider struct {
 	// schemaFlightByBranch is the in-progress schema fetch per branch, so
 	// panels opening together on a cold cache wait for one download.
 	schemaFlightByBranch map[string]*schemaFlight
-	// schemaFailedByBranch is the last failed schema read per branch, answered
-	// from here until it expires (schemaRetryTTL) instead of read again.
-	schemaFailedByBranch map[string]schemaFailure
+	// schemaFailedUntil is, per branch, when the last failed schema read
+	// stops holding off the scope filter check (schemaRetryTTL).
+	schemaFailedUntil map[string]time.Time
 	// ignoredParams is netBoxIgnores' settled answers, by branch, object type
 	// and parameter.
 	ignoredParams map[string]ignoredParam
@@ -207,11 +207,6 @@ type schemaCacheEntry struct {
 	params map[string]map[string]bool
 	dims   dimIndex
 	expiry time.Time
-}
-
-type schemaFailure struct {
-	err   error
-	until time.Time
 }
 
 type fieldsCacheEntry struct {
@@ -1449,6 +1444,16 @@ func (p *Provider) FilterFields(ctx context.Context, objectType string) ([]provi
 	return entry.filters[objectType], nil
 }
 
+// schemaFailedRecently reports whether the schema read for the branch on ctx
+// failed less than schemaRetryTTL ago, with no read succeeding since.
+func (p *Provider) schemaFailedRecently(ctx context.Context) bool {
+	_, branch := p.client.pinBranch(ctx)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	until, ok := p.schemaFailedUntil[branch]
+	return ok && time.Now().Before(until)
+}
+
 // schema returns the parsed OpenAPI schema for the context's branch, from the
 // cache or from one fetch shared by every caller that arrives while it runs.
 // One fetch feeds both derivations: the filter params FilterFields serves, and
@@ -1464,10 +1469,6 @@ func (p *Provider) schema(ctx context.Context) (schemaCacheEntry, error) {
 	if e, ok := p.schemaByBranch[branch]; ok && time.Now().Before(e.expiry) {
 		p.mu.Unlock()
 		return e, nil
-	}
-	if f, ok := p.schemaFailedByBranch[branch]; ok && time.Now().Before(f.until) {
-		p.mu.Unlock()
-		return schemaCacheEntry{}, f.err
 	}
 	flight := p.schemaFlightByBranch[branch]
 	if flight == nil {
@@ -1506,13 +1507,13 @@ func (p *Provider) runSchemaFetch(ctx context.Context, branch string, flight *sc
 		}
 		dropExpired(p.schemaByBranch, time.Now(), func(e schemaCacheEntry) time.Time { return e.expiry })
 		p.schemaByBranch[branch] = flight.entry
-		delete(p.schemaFailedByBranch, branch)
+		delete(p.schemaFailedUntil, branch)
 	} else {
-		if p.schemaFailedByBranch == nil {
-			p.schemaFailedByBranch = map[string]schemaFailure{}
+		if p.schemaFailedUntil == nil {
+			p.schemaFailedUntil = map[string]time.Time{}
 		}
-		dropExpired(p.schemaFailedByBranch, time.Now(), func(f schemaFailure) time.Time { return f.until })
-		p.schemaFailedByBranch[branch] = schemaFailure{err: flight.err, until: time.Now().Add(schemaRetryTTL)}
+		dropExpired(p.schemaFailedUntil, time.Now(), func(until time.Time) time.Time { return until })
+		p.schemaFailedUntil[branch] = time.Now().Add(schemaRetryTTL)
 	}
 	delete(p.schemaFlightByBranch, branch)
 	p.mu.Unlock()

@@ -65,14 +65,14 @@ in the scope, so it would alert on an incomplete result. Raise the row limit
   (`tennant`), or an operator the field doesn't take (`tenant` has no _is
   empty_), would widen the scope instead of narrowing it. The query fails
   instead, naming the filter as NetBox would get it (`tenant__empty`). Filters
-  are checked against NetBox's API schema. A `cf_` filter is checked against
-  the custom field: it must exist, be assigned to IP addresses and have
-  filtering on, and a text field with the default loose matching, or a
-  boolean, takes no operator but _is empty_. Before failing, the plugin asks
-  NetBox to confirm, with a few one-row requests, so a filter added by an
-  upgrade or a custom field your token can't list still runs. If the schema or
-  the custom-field list can't be read within two seconds, or NetBox's answer
-  is unclear, the scope runs unchecked.
+  are checked against NetBox's API schema and custom-field list, and NetBox is
+  asked to confirm with a few one-row requests before the query fails, so a
+  filter added by an upgrade, or a custom field your token can't list, still
+  runs. The _not_ operators (_not_, _not contains_ and so on) can't be
+  confirmed that way, so they're judged from the schema or the custom field
+  alone: a text custom field with the default loose matching, or a boolean,
+  takes none of them. If the schema can't be read within two seconds, or
+  NetBox's answer is unclear, the filter runs unchecked.
 - **Cost is per evaluation.** The scope is listed and enriched on every
   evaluation. Select only the context columns the rule uses: the device hop runs
   only when a `device_*` column other than `device_id`, or `is_primary_ip`, is selected, and

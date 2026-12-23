@@ -277,19 +277,28 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 	}
 	listing := func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if prop, read := strings.CutPrefix(q.Get(fieldsParam), "id,"); read && !q.Has("brief") && q.Get("limit") == "1" {
-			// The check reading one row's field: the first row matched.
+		prop, projected := strings.CutPrefix(q.Get(fieldsParam), "id,")
+		if (projected || !q.Has(fieldsParam)) && !q.Has("brief") && q.Get("limit") == "1" {
+			// The check reading one row's field, or the whole row: the first
+			// row matched. parent is a method filter with no property, and
+			// NetBox fails a projection naming it, as one naming a relation
+			// it can't find.
 			c.rowReads.Add(1)
+			if prop == "parent" {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`Cannot find 'parent' on IPAddress object`))
+				return
+			}
 			rows, _, _, code, _ := match(q)
 			if code != http.StatusOK || rows == 0 {
 				_, _ = w.Write([]byte(`{"next":null,"results":[]}`))
 				return
 			}
 			i := firstOf(q, rows)
-			fields := []string{}
+			fields, cfFields := []string{}, []string{}
 			for k := range q {
 				name, cf := strings.CutPrefix(k, "cf_")
-				if strings.Contains(name, "__") || (prop == "custom_fields") != cf {
+				if strings.Contains(name, "__") || name == "parent" || (projected && (prop == "custom_fields") != cf) {
 					continue
 				}
 				v := f.filters[k].held(i)
@@ -300,14 +309,18 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 						v = `""`
 					}
 				}
-				if v != "" {
+				switch {
+				case v == "":
+				case cf:
+					cfFields = append(cfFields, fmt.Sprintf("%q:%s", name, v))
+				default:
 					fields = append(fields, fmt.Sprintf("%q:%s", name, v))
 				}
 			}
-			row := strings.Join(fields, ",")
-			if prop == "custom_fields" {
-				row = `"custom_fields":{` + row + `}`
+			if len(cfFields) > 0 || prop == "custom_fields" {
+				fields = append(fields, `"custom_fields":{`+strings.Join(cfFields, ",")+`}`)
 			}
+			row := strings.Join(fields, ",")
 			if row != "" {
 				row = "," + row
 			}
@@ -768,6 +781,45 @@ func TestQuery_WaitsOnAColdSchemaOnce(t *testing.T) {
 	}
 	if took := time.Since(began); took > time.Second {
 		t.Errorf("the query took %v, want one wait for the schema", took)
+	}
+}
+
+// NetBox fails a projection naming a relation it can't find (HTTP 500), as
+// it may one naming a method filter (parent), which has no property. The row
+// is read whole then, so a __n NetBox ignores on such a filter is still
+// refused.
+func TestResolveScope_NegationOfAFilterWithNoProperty(t *testing.T) {
+	p, c := scopeFake{}.start(t)
+	_, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "parent", Operator: "n", Value: "acme"}}, []string{"ip"}, 10)
+	if u := provider.Classify(err); u == nil || u.Filter != "parent__n" {
+		t.Errorf("err = %v, want parent__n refused", err)
+	}
+	if n := c.rowReads.Load(); n != 2 {
+		t.Errorf("the row was read %d times, want twice: projected, then whole", n)
+	}
+}
+
+// Another branch's schema read doesn't drop this branch's expired schema
+// while the filter check could still judge by it: it stays a while past its
+// expiry (schemaStaleKeep).
+func TestSchemaRead_KeepsAnotherBranchsExpiredSchemaAWhile(t *testing.T) {
+	p, _ := scopeFake{}.start(t)
+	p.mu.Lock()
+	p.schemaByBranch = map[string]schemaCacheEntry{
+		"recent": {expiry: time.Now().Add(-time.Minute)},
+		"old":    {expiry: time.Now().Add(-schemaStaleKeep - time.Minute)},
+	}
+	p.mu.Unlock()
+	if _, err := p.schema(context.Background()); err != nil {
+		t.Fatalf("err = %v, want the schema read", err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.schemaByBranch["recent"]; !ok {
+		t.Error("a branch's schema expired a minute ago was dropped")
+	}
+	if _, ok := p.schemaByBranch["old"]; ok {
+		t.Error("a branch's schema expired past schemaStaleKeep was kept")
 	}
 }
 

@@ -31,6 +31,12 @@ const cacheTTL = 5 * time.Minute
 // schema changes only on a NetBox upgrade, so this is much longer than cacheTTL.
 const schemaTTL = 30 * time.Minute
 
+// schemaStaleKeep is how long past its expiry a branch's schema is kept when
+// another branch's is read: the filter check judges by an expired one while
+// it is read again (cachedSchemaParams), and a branch queried within that
+// while needn't wait on a cold read.
+const schemaStaleKeep = schemaTTL
+
 // schemaRetryTTL is how long a failed schema read holds off the filter check
 // (schemaFailedRecently), which runs on every query, so it
 // doesn't ask NetBox to render the whole document again each time and wait for
@@ -1521,7 +1527,7 @@ func (p *Provider) runSchemaFetch(ctx context.Context, branch string, flight *sc
 		if p.schemaByBranch == nil {
 			p.schemaByBranch = map[string]schemaCacheEntry{}
 		}
-		dropExpired(p.schemaByBranch, time.Now(), func(e schemaCacheEntry) time.Time { return e.expiry })
+		dropExpired(p.schemaByBranch, time.Now(), func(e schemaCacheEntry) time.Time { return e.expiry.Add(schemaStaleKeep) })
 		p.schemaByBranch[branch] = flight.entry
 		delete(p.schemaFailedUntil, branch)
 	} else {

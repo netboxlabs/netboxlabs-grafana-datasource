@@ -493,10 +493,11 @@ func (p *Provider) exactNegationVerdict(ctx context.Context, objectType, key, po
 // heldText is the id of the first row q matches on objectType, read as
 // firstRow reads it, and the text it holds in field, read from custom_fields
 // for a custom field (cf_). text is false when it holds none there: a number,
-// an object, null, or no such property. NetBox answers ?fields= naming no
-// property with an empty object, and an older one ignores it and serializes
-// the whole row, so either way it is read. ok is false when no row could be
-// read.
+// an object, null, or no such property. The row is read projected to field
+// (?fields=): NetBox answers one naming no property with an empty object, and
+// an older one ignores it and serializes the whole row. One that refuses it
+// (projectionRejected), as NetBox fails a name that looks like a relation it
+// can't find, is read again whole. ok is false when no row could be read.
 func (p *Provider) heldText(ctx context.Context, objectType, field string, q url.Values) (id, held string, text, ok bool) {
 	prop, cf := field, ""
 	if name, isCF := strings.CutPrefix(field, "cf_"); isCF {
@@ -504,6 +505,10 @@ func (p *Provider) heldText(ctx context.Context, objectType, field string, q url
 	}
 	q.Set(fieldsParam, "id,"+prop)
 	res, err := p.fetchList(ctx, objectType, q, 1, true)
+	if err != nil && projectionRejected(err, q) {
+		q.Del(fieldsParam)
+		res, err = p.fetchList(ctx, objectType, q, 1, true)
+	}
 	if err != nil || len(res.rows) == 0 {
 		return "", "", false, false
 	}

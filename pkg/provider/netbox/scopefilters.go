@@ -2,9 +2,13 @@ package netbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/netboxlabs/netboxlabs-grafana-datasource/pkg/provider"
 )
@@ -31,6 +35,12 @@ import (
 //
 // A row that sends nothing isn't judged. The schema's refusal comes first,
 // then the custom fields'.
+//
+// Both are cached, and the custom-field list holds only what the token may
+// see, so either can call a parameter unknown that NetBox applies: one added
+// by an upgrade since the schema was read, a field the token can't list. So a
+// filter they would refuse is refused only once NetBox confirms it ignores it
+// (netBoxIgnores).
 //
 // The check can only refuse what it can see. A schema not ready within the
 // call's schema budget (budgetedSchema), or one that doesn't list the
@@ -60,33 +70,148 @@ func (p *Provider) checkScopeFilters(ctx context.Context, objectType, model stri
 		entry, err := p.budgetedSchema(ctx)
 		if declared := entry.params[objectType]; err == nil && len(declared) > 0 {
 			for _, k := range params {
-				if !declared[k] {
+				if !declared[k] && p.confirmIgnored(ctx, objectType, k, func(pos string) bool { return declared[pos] }) {
 					return &unknownFilterError{objectType: objectType, param: k}
 				}
 			}
 		}
 	}
 	if len(custom) > 0 {
-		// The list is cached, so a field assigned to model or given exact
-		// matching since it was read looks unfilterable: a list old enough is
-		// read again before that refuses anything, as a missing name is.
-		refused := func(index customFieldIndex) (customScopeFilter, bool) {
+		// A field assigned to model or given exact matching since the list
+		// was read looks unfilterable: a list old enough is read again before
+		// that refuses anything, as a missing name is.
+		index, ok := p.customFieldList(ctx, func(index customFieldIndex) bool {
+			return slices.ContainsFunc(custom, func(c customScopeFilter) bool { return !customFieldScopeFilter(index, c, model) })
+		})
+		if ok {
 			for _, c := range custom {
-				if !customFieldScopeFilter(index, c, model) {
-					return c, true
+				listed := index.knows(c.column)
+				if !customFieldScopeFilter(index, c, model) && p.confirmIgnored(ctx, objectType, c.key, func(string) bool { return listed }) {
+					return &unknownFilterError{objectType: objectType, param: c.key}
 				}
 			}
-			return customScopeFilter{}, false
-		}
-		index, ok := p.customFieldList(ctx, func(index customFieldIndex) bool {
-			_, r := refused(index)
-			return r
-		})
-		if c, r := refused(index); ok && r {
-			return &unknownFilterError{objectType: objectType, param: c.key}
 		}
 	}
 	return nil
+}
+
+// probeValue is a filter value no NetBox row holds (netBoxIgnores).
+const probeValue = "gfds-probe-7c1e9a"
+
+// negatedLookups maps each negated lookup NetBox builds to its positive form,
+// "" for an exact match. NetBox builds both from one lookup map.
+var negatedLookups = map[string]string{"n": "", "nic": "ic", "nie": "ie", "nisw": "isw", "niew": "iew"}
+
+// confirmIgnored reports whether to refuse key, a parameter a cached source
+// (the schema, the custom-field list) says NetBox ignores, by asking NetBox
+// (netBoxIgnores). A negated lookup can't be asked: on a value no row holds it
+// matches every row whether NetBox applies it or not. So when the source
+// knows the filter it negates (knows, given that filter's parameter), the
+// source's word stands; otherwise that filter is asked, and the negation is
+// refused when NetBox ignores it.
+func (p *Provider) confirmIgnored(ctx context.Context, objectType, key string, knows func(positive string) bool) bool {
+	positive, negated := positiveParam(key)
+	if negated && knows(positive) {
+		return true
+	}
+	return p.netBoxIgnores(ctx, objectType, positive)
+}
+
+// netBoxIgnores asks NetBox whether it ignores the query parameter key on
+// objectType's list endpoint.
+//
+// NetBox answers a parameter it ignores with every row, whatever the value. So
+// key is sent with a value no row holds, then with true and with false, one
+// brief row each: a filter NetBox applies answers 400 (it validates the
+// value), or no rows, or for a boolean filter, which drops a value it can't
+// read, a different count on true or false. Three equal counts are compared
+// with the count of every row: equal, NetBox ignores key.
+//
+// Only that is an ignore. A failed request or a context that ends can't say,
+// and the filter is let through. A settled answer is kept for cacheTTL per
+// branch, so a rule refused on every evaluation doesn't ask again each time.
+func (p *Provider) netBoxIgnores(ctx context.Context, objectType, key string) bool {
+	ctx, branch := p.client.pinBranch(ctx)
+	cacheKey := branch + "\x00" + objectType + "\x00" + key
+	p.mu.Lock()
+	if v, ok := p.ignoredParams[cacheKey]; ok && time.Now().Before(v.until) {
+		p.mu.Unlock()
+		return v.ignored
+	}
+	p.mu.Unlock()
+
+	ignored, settled := p.probeIgnored(ctx, objectType, key)
+	if settled {
+		p.mu.Lock()
+		if p.ignoredParams == nil {
+			p.ignoredParams = map[string]ignoredParam{}
+		}
+		dropExpired(p.ignoredParams, time.Now(), func(v ignoredParam) time.Time { return v.until })
+		p.ignoredParams[cacheKey] = ignoredParam{ignored: ignored, until: time.Now().Add(cacheTTL)}
+		p.mu.Unlock()
+	}
+	return ignored
+}
+
+// ignoredParam is netBoxIgnores' settled answer about one parameter.
+type ignoredParam struct {
+	ignored bool
+	until   time.Time
+}
+
+// probeIgnored is netBoxIgnores' requests. settled is false when they can't
+// say.
+func (p *Provider) probeIgnored(ctx context.Context, objectType, key string) (ignored, settled bool) {
+	count := func(q url.Values) (n int, applied, ok bool) {
+		q.Set("brief", "true")
+		res, err := p.fetchList(ctx, objectType, q, 1, false)
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest {
+			return 0, true, true
+		}
+		if err != nil || !res.totalKnown {
+			return 0, false, false
+		}
+		return res.total, false, true
+	}
+	seen := -1
+	for _, v := range []string{probeValue, "true", "false"} {
+		n, applied, ok := count(url.Values{key: {v}})
+		switch {
+		case !ok:
+			return false, false
+		case applied || n == 0 || (seen >= 0 && n != seen):
+			return false, true
+		}
+		seen = n
+	}
+	total, _, ok := count(url.Values{})
+	if !ok {
+		return false, false
+	}
+	return seen == total, true
+}
+
+// positiveParam is key with a negated lookup (negatedLookups) turned into its
+// positive form, and negated true; otherwise key itself. A cf_ parameter is
+// split as splitCustomFieldParam does.
+func positiveParam(key string) (positive string, negated bool) {
+	base, lookup := key, ""
+	if strings.HasPrefix(key, cfPrefix) {
+		c := splitCustomFieldParam(key)
+		base, lookup = c.column, c.lookup
+	} else if i := strings.LastIndex(key, "__"); i >= 0 {
+		base, lookup = key[:i], key[i+2:]
+	}
+	pos, ok := negatedLookups[lookup]
+	switch {
+	case !ok:
+		return key, false
+	case pos == "":
+		return base, true
+	default:
+		return base + "__" + pos, true
+	}
 }
 
 // customScopeFilter is a cf_ parameter split into the custom field's column
@@ -172,7 +297,7 @@ func customFieldLookups(typ, logic string) (map[string]bool, bool) {
 type unknownFilterError struct{ objectType, param string }
 
 func (e *unknownFilterError) Error() string {
-	return fmt.Sprintf("netbox: %s lists no filter %q, and NetBox would ignore it", e.objectType, e.param)
+	return fmt.Sprintf("netbox: %s has no filter %q; NetBox ignores it", e.objectType, e.param)
 }
 
 // Classification reports it as the query's: it can't be answered as written.

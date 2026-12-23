@@ -68,8 +68,11 @@ in the scope, so it would alert on an incomplete result. Raise the row limit
   are checked against NetBox's API schema. A `cf_` filter is checked against
   the custom field: it must exist, be assigned to IP addresses and have
   filtering on, and a text field with the default loose matching, or a
-  boolean, takes no operator but _is empty_. If the schema or the custom-field
-  list can't be read within two seconds, the scope runs unchecked.
+  boolean, takes no operator but _is empty_. Before failing, the plugin asks
+  NetBox to confirm, with a few one-row requests, so a filter added by an
+  upgrade or a custom field your token can't list still runs. If the schema or
+  the custom-field list can't be read within two seconds, or NetBox's answer
+  is unclear, the scope runs unchecked.
 - **Cost is per evaluation.** The scope is listed and enriched on every
   evaluation. Select only the context columns the rule uses: the device hop runs
   only when a `device_*` column other than `device_id`, or `is_primary_ip`, is selected, and

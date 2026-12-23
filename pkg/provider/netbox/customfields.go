@@ -143,6 +143,26 @@ type customFieldFilter struct {
 	logic       string
 }
 
+// customFieldFilterOf reads a definition's filter_logic ({"value": ...}, as
+// NetBox lists it, or a plain string) and object_types (a list of
+// app_label.model). A shape it doesn't know reads as not said: "" and nil.
+func customFieldFilterOf(logic, objectTypes json.RawMessage) customFieldFilter {
+	var f customFieldFilter
+	var choice struct {
+		Value string `json:"value"`
+	}
+	if json.Unmarshal(logic, &choice) == nil && choice.Value != "" {
+		f.logic = choice.Value
+	} else {
+		_ = json.Unmarshal(logic, &f.logic)
+	}
+	var types []string
+	if json.Unmarshal(objectTypes, &types) == nil {
+		f.objectTypes = types
+	}
+	return f
+}
+
 // customFieldsFailureTTL decides how long a failed definition fetch stays
 // cached. The statuses that are NetBox's settled answer about this request —
 // a 401/403 on a token without extras permission, a 404 or 410 on an instance
@@ -384,10 +404,10 @@ func (p *Provider) runCustomFieldsFetch(ctx context.Context, branch string, flig
 			Type struct {
 				Value string `json:"value"`
 			} `json:"type"`
-			FilterLogic struct {
-				Value string `json:"value"`
-			} `json:"filter_logic"`
-			ObjectTypes []string `json:"object_types"`
+			// Raw, so a shape this doesn't expect costs only the filter
+			// metadata (customFieldFilterOf), not the definition.
+			FilterLogic json.RawMessage `json:"filter_logic"`
+			ObjectTypes json.RawMessage `json:"object_types"`
 		}
 		if derr := json.Unmarshal(raw, &cf); derr != nil || cf.Name == "" {
 			undecodable++
@@ -400,7 +420,7 @@ func (p *Provider) runCustomFieldsFetch(ctx context.Context, branch string, flig
 			continue
 		}
 		known[cfPrefix+cf.Name] = cf.Type.Value
-		filters[cfPrefix+cf.Name] = customFieldFilter{objectTypes: cf.ObjectTypes, logic: cf.FilterLogic.Value}
+		filters[cfPrefix+cf.Name] = customFieldFilterOf(cf.FilterLogic, cf.ObjectTypes)
 		if t, ok := customFieldType(cf.Type.Value); ok {
 			types[cfPrefix+cf.Name] = t
 		}

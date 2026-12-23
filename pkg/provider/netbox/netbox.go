@@ -113,6 +113,9 @@ type Provider struct {
 	// schemaFailedByBranch is the last failed schema read per branch, answered
 	// from here until it expires (schemaRetryTTL) instead of read again.
 	schemaFailedByBranch map[string]schemaFailure
+	// ignoredParams is netBoxIgnores' settled answers, by branch, object type
+	// and parameter.
+	ignoredParams map[string]ignoredParam
 
 	// customFieldsByBranch caches the custom-field type index (see
 	// customFieldTypes) keyed the same way, for the same reason: a branch can

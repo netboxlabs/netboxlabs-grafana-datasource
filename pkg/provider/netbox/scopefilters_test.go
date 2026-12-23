@@ -49,9 +49,49 @@ const scopeCustomFields = `{"count":13,"next":null,"results":[
 	{"id":12,"name":"colors","type":{"value":"multiselect"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]},
 	{"id":13,"name":"peers","type":{"value":"multiobject"},"filter_logic":{"value":"loose"},"object_types":["ipam.ipaddress"]}]}`
 
+// scopeNetBoxApplies is what the fake NetBox applies on ipam/ip-addresses:
+// every parameter scopeFilterSchema declares, the custom-field filters NetBox
+// builds from scopeCustomFields, and three it applies that the schema and the
+// list don't show: vrf_id (a schema read before an upgrade), cf_hidden (a
+// field the token can't see in the list) and assigned, a boolean filter that
+// drops a value it can't read, as NetBox's do. Anything else is ignored.
+func scopeNetBoxApplies(param, value string) bool {
+	switch param {
+	case "parent", "tenant", "tenant__n", "status", "status__n", "status__ic", "status__empty", "tag", "tag__n", "tag__any", "mask_length", "mask_length__gte", "q",
+		"cf_owner_ref", "cf_owner_ref__empty", "cf_owner_", "cf_owner___ic", "cf__legacy", "cf__legacy__gte", "cf_flag", "cf_flag__empty",
+		"cf_undeclared__ic", "cf_rack_u", "cf_rack_u__lt", "cf_since", "cf_color", "cf_color__isw", "cf_colors", "cf_colors__iregex", "cf_peers__gte",
+		"vrf_id", "cf_hidden":
+		return true
+	case "assigned":
+		return value == "true" || value == "false"
+	}
+	return false
+}
+
+// fakeAddressListing answers ipam/ip-addresses as NetBox does: five addresses,
+// one when the request carries a parameter applies takes, all five when every
+// parameter is ignored. A request without brief is a scope listing and is
+// counted; the check's own probes ask for brief rows.
+func fakeAddressListing(applies func(param, value string) bool, listings *int32) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if !q.Has("brief") {
+			atomic.AddInt32(listings, 1)
+		}
+		count := 5
+		for k, vs := range q {
+			if k != "limit" && k != "offset" && k != "brief" && applies(k, vs[0]) {
+				count = 1
+			}
+		}
+		_, _ = fmt.Fprintf(w, `{"count":%d,"next":null,"results":[]}`, count)
+	}
+}
+
 // scopeFilterServer serves the schema (schemaStatus other than 200 refuses
-// it), scopeCustomFields (cfStatus other than 200 refuses the list), and an
-// empty address listing, counting the listings it answers.
+// it), scopeCustomFields (cfStatus other than 200 refuses the list), and the
+// address listing (fakeAddressListing with scopeNetBoxApplies), counting the
+// scope listings it answers.
 func scopeFilterServer(t *testing.T, schema string, schemaStatus, cfStatus int) (*Provider, *int32) {
 	p, listings, _ := scopeFilterServerCounting(t, schema, schemaStatus, cfStatus)
 	return p, listings
@@ -78,10 +118,7 @@ func scopeFilterServerCounting(t *testing.T, schema string, schemaStatus, cfStat
 		}
 		_, _ = w.Write([]byte(scopeCustomFields))
 	})
-	mux.HandleFunc("/api/ipam/ip-addresses/", func(w http.ResponseWriter, _ *http.Request) {
-		atomic.AddInt32(&listings, 1)
-		_, _ = w.Write([]byte(`{"count":0,"next":null,"results":[]}`))
-	})
+	mux.HandleFunc("/api/ipam/ip-addresses/", fakeAddressListing(scopeNetBoxApplies, &listings))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
@@ -111,6 +148,8 @@ func TestResolveScope_RefusesAFilterNetBoxWouldIgnore(t *testing.T) {
 		{"custom field NetBox can't filter", []provider.Filter{{Field: "cf_blob", Value: "1"}}, "cf_blob"},
 		{"lookup on a loose text custom field", []provider.Filter{{Field: "cf_owner_ref", Operator: "ic", Value: "team"}}, "cf_owner_ref__ic"},
 		{"lookup on a boolean custom field", []provider.Filter{{Field: "cf_flag", Operator: "n", Value: "true"}}, "cf_flag__n"},
+		{"negation of a misspelled field", []provider.Filter{{Field: "tennant", Operator: "n", Value: "acme"}}, "tennant__n"},
+		{"negation of a field the custom-field list doesn't have", []provider.Filter{{Field: "cf_owner_reff", Operator: "nic", Value: "team"}}, "cf_owner_reff__nic"},
 		{"text lookup on an integer custom field", []provider.Filter{{Field: "cf_rack_u", Operator: "ic", Value: "4"}}, "cf_rack_u__ic"},
 		{"regex on a date custom field", []provider.Filter{{Field: "cf_since", Operator: "regex", Value: "2026"}}, "cf_since__regex"},
 		{"comparison on a select custom field", []provider.Filter{{Field: "cf_color", Operator: "gte", Value: "a"}}, "cf_color__gte"},
@@ -263,9 +302,10 @@ func TestResolveScope_RereadsTheCustomFieldsBeforeRefusing(t *testing.T) {
 		}
 		_, _ = fmt.Fprintf(w, `{"count":1,"next":null,"results":[{"id":1,"name":"site_code","type":{"value":"text"},"filter_logic":{"value":"exact"},"object_types":[%q]}]}`, model)
 	})
-	mux.HandleFunc("/api/ipam/ip-addresses/", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"count":0,"next":null,"results":[]}`))
-	})
+	var listings int32
+	mux.HandleFunc("/api/ipam/ip-addresses/", fakeAddressListing(func(param, _ string) bool {
+		return param == "cf_site_code" && assigned.Load()
+	}, &listings))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
@@ -276,12 +316,160 @@ func TestResolveScope_RereadsTheCustomFieldsBeforeRefusing(t *testing.T) {
 		t.Fatalf("err = %v, want a refusal while the field is on devices only", err)
 	}
 	assigned.Store(true)
-	// Within customFieldsRetryTTL of the read, the cached answer stands.
+	// Within customFieldsRetryTTL of the read, the cached answer stands, and
+	// so does NetBox's answer to the probe that confirmed it (cacheTTL).
 	if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); provider.Classify(err) == nil {
 		t.Fatalf("err = %v, want the cached refusal inside the retry window", err)
 	}
 	ageIndex(t, p)
 	if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); err != nil {
 		t.Fatalf("err = %v, want the scope listed once the list is read again", err)
+	}
+}
+
+// The schema and the custom-field list are cached, and the list holds only
+// what the token may see, so either can call a parameter unknown that NetBox
+// applies. Before refusing, the check asks NetBox: an ignored parameter
+// answers every row whatever its value, and one NetBox applies doesn't, for a
+// value no row holds or, for a boolean filter that drops one it can't read,
+// for true or false. A negated lookup is asked in its positive form, since on
+// a value no row holds it matches every row by design.
+func TestResolveScope_AsksNetBoxBeforeRefusing(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		filters []provider.Filter
+	}{
+		{"parameter added since the schema was read", []provider.Filter{{Field: "vrf_id", Value: "3"}}},
+		{"its negation", []provider.Filter{{Field: "vrf_id", Operator: "n", Value: "3"}}},
+		{"custom field the token can't see", []provider.Filter{{Field: "cf_hidden", Value: "x"}}},
+		{"boolean filter", []provider.Filter{{Field: "assigned", Value: "true"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, listings := scopeFilterServer(t, scopeFilterSchema, http.StatusOK, http.StatusOK)
+			if _, err := p.ResolveScope(context.Background(), tc.filters, []string{"ip"}, 10); err != nil {
+				t.Fatalf("err = %v, want the scope listed: NetBox applies it", err)
+			}
+			if n := atomic.LoadInt32(listings); n != 1 {
+				t.Errorf("the listing ran %d times, want 1", n)
+			}
+		})
+	}
+}
+
+// With no addresses at all, an ignored parameter and an applied one answer
+// alike, so nothing is refused; the scope is empty either way.
+func TestResolveScope_EmptyTableRefusesNothing(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/schema/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(scopeFilterSchema)) })
+	mux.HandleFunc("/api/ipam/ip-addresses/", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"count":0,"next":null,"results":[]}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
+	p.namesWaitOverride = 2 * time.Second
+	if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "tennant", Value: "acme"}}, []string{"ip"}, 10); err != nil {
+		t.Fatalf("err = %v, want the empty scope listed", err)
+	}
+}
+
+// countingBriefListing is fakeAddressListing with scopeNetBoxApplies that also
+// counts the check's own requests (brief rows), and answers them with status
+// instead when it isn't 200.
+func countingBriefListing(t *testing.T, status int) (*Provider, *int32, *int32) {
+	t.Helper()
+	var listings, probes int32
+	listing := fakeAddressListing(scopeNetBoxApplies, &listings)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/schema/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(scopeFilterSchema)) })
+	mux.HandleFunc("/api/extras/custom-fields/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(scopeCustomFields)) })
+	mux.HandleFunc("/api/ipam/ip-addresses/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("brief") {
+			atomic.AddInt32(&probes, 1)
+			if status != http.StatusOK {
+				w.WriteHeader(status)
+				return
+			}
+		}
+		listing(w, r)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
+	p.namesWaitOverride, p.customFieldsWaitOverride = 2*time.Second, 2*time.Second
+	return p, &listings, &probes
+}
+
+// NetBox's answer is kept, so a rule refused on every evaluation asks once.
+func TestResolveScope_KeepsNetBoxsAnswer(t *testing.T) {
+	p, _, probes := countingBriefListing(t, http.StatusOK)
+	filters := []provider.Filter{{Field: "tennant", Value: "acme"}}
+	for range 3 {
+		if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); provider.Classify(err) == nil {
+			t.Fatalf("err = %v, want an unknown-filter refusal", err)
+		}
+	}
+	if n := atomic.LoadInt32(probes); n != 4 {
+		t.Errorf("NetBox was asked %d times, want 4: three values and the count of every row, once", n)
+	}
+}
+
+// A NetBox that can't answer the question lets the filter through, and isn't
+// taken at its word: the next evaluation asks again.
+func TestResolveScope_LetsThroughWhenNetBoxCantSay(t *testing.T) {
+	p, listings, probes := countingBriefListing(t, http.StatusForbidden)
+	filters := []provider.Filter{{Field: "tennant", Value: "acme"}}
+	for range 2 {
+		if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); err != nil {
+			t.Fatalf("err = %v, want the scope listed", err)
+		}
+	}
+	if n := atomic.LoadInt32(listings); n != 2 {
+		t.Errorf("the listing ran %d times, want 2", n)
+	}
+	if n := atomic.LoadInt32(probes); n != 2 {
+		t.Errorf("NetBox was asked %d times, want 2: once per evaluation", n)
+	}
+}
+
+// A custom-field definition whose filter settings come in a shape the check
+// doesn't expect keeps its name: the filter is judged by name, not refused as
+// a field NetBox doesn't have.
+func TestResolveScope_KeepsAFieldWithFilterSettingsItCantRead(t *testing.T) {
+	var listings int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/schema/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(scopeFilterSchema)) })
+	mux.HandleFunc("/api/extras/custom-fields/", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"count":2,"next":null,"results":[
+			{"id":1,"name":"plain","type":{"value":"text"},"filter_logic":{"value":"exact"},"object_types":["ipam.ipaddress"]},
+			{"id":2,"name":"odd","type":{"value":"text"},"filter_logic":7,"object_types":[{"app_label":"ipam","model":"ipaddress"}]}]}`))
+	})
+	mux.HandleFunc("/api/ipam/ip-addresses/", fakeAddressListing(func(string, string) bool { return false }, &listings))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
+	p.namesWaitOverride, p.customFieldsWaitOverride = 2*time.Second, 2*time.Second
+	if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "cf_odd", Operator: "ic", Value: "x"}}, []string{"ip"}, 10); err != nil {
+		t.Fatalf("err = %v, want the scope listed", err)
+	}
+}
+
+func TestPositiveParam(t *testing.T) {
+	for _, tc := range []struct {
+		key, positive string
+		negated       bool
+	}{
+		{"tenant__n", "tenant", true},
+		{"status__nic", "status__ic", true},
+		{"cf_owner_ref__nisw", "cf_owner_ref__isw", true},
+		{"cf__legacy__n", "cf__legacy", true},
+		{"cf_owner___n", "cf_owner_", true},
+		{"tenant", "tenant", false},
+		{"status__ic", "status__ic", false},
+		{"cf_n", "cf_n", false},
+	} {
+		if pos, neg := positiveParam(tc.key); pos != tc.positive || neg != tc.negated {
+			t.Errorf("positiveParam(%q) = %q, %v, want %q, %v", tc.key, pos, neg, tc.positive, tc.negated)
+		}
 	}
 }

@@ -509,24 +509,41 @@ func TestResolveScope_AsksNetBoxWithoutASchema(t *testing.T) {
 	}
 }
 
-// A parameter that pages or shapes the response is never a filter, so a
-// scope refuses it as one, before anything else is judged: NetBox applies
-// it, but it leaves no address out.
+// A parameter that pages or shapes the response is never a filter. Given
+// with no filter beside it, the scope would be the whole address table, so it
+// is refused as not one, before anything is asked. Beside a filter, one that
+// skips rows or strips what the scope reads is refused too, and the others
+// are sent as they always were: ordering sorts, and the listing sets its own
+// limit.
 func TestResolveScope_RefusesAParameterThatIsntAFilter(t *testing.T) {
+	parent := provider.Filter{Field: "parent", Value: "10.0.0.0/8"}
 	for _, tc := range []struct {
 		name    string
 		filters []provider.Filter
-		param   string
+		param   string // refused; "" for sent
 	}{
-		{"ordering", []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}, {Field: "ordering", Value: "address"}}, "ordering"},
-		{"limit", []provider.Filter{{Field: "limit", Value: "5"}}, "limit"},
-		{"brief", []provider.Filter{{Field: "brief", Value: "true"}}, "brief"},
-		{"cursor start", []provider.Filter{{Field: "start", Value: "0"}}, "start"},
-		{"after a misspelled field", []provider.Filter{{Field: "tennant", Value: "acme"}, {Field: "limit", Value: "5"}}, "limit"},
+		{"ordering alone", []provider.Filter{{Field: "ordering", Value: "address"}}, "ordering"},
+		{"limit alone", []provider.Filter{{Field: "limit", Value: "5"}}, "limit"},
+		{"ordering beside a filter", []provider.Filter{parent, {Field: "ordering", Value: "-address"}}, ""},
+		{"limit beside a filter", []provider.Filter{parent, {Field: "limit", Value: "5"}}, ""},
+		{"offset", []provider.Filter{parent, {Field: "offset", Value: "100"}}, "offset"},
+		{"cursor start", []provider.Filter{parent, {Field: "start", Value: "0"}}, "start"},
+		{"fields", []provider.Filter{parent, {Field: "fields", Value: "id"}}, "fields"},
+		{"brief", []provider.Filter{{Field: "brief", Value: "true"}, parent}, "brief"},
+		{"before a misspelled field", []provider.Filter{{Field: "tennant", Value: "acme"}, {Field: "omit", Value: "tenant"}}, "omit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, c := scopeFake{}.start(t)
 			_, err := p.ResolveScope(context.Background(), tc.filters, []string{"ip"}, 10)
+			if tc.param == "" {
+				if err != nil {
+					t.Fatalf("err = %v, want the scope listed", err)
+				}
+				if sent, _ := c.sent.Load().(url.Values); !sent.Has(tc.filters[1].Field) {
+					t.Errorf("sent %v, want %s with it", sent, tc.filters[1].Field)
+				}
+				return
+			}
 			u := provider.Classify(err)
 			if u == nil || u.Kind != provider.ErrorKindNotAFilter || u.Filter != tc.param || u.ObjectType != "ipam/ip-addresses" {
 				t.Fatalf("err = %v, want %q refused as not a filter", err, tc.param)

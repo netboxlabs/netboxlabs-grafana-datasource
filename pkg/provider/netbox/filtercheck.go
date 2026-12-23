@@ -17,16 +17,41 @@ import (
 )
 
 // checkScopeFilters is checkFilters for an IP-enrichment scope, which also
-// refuses a parameter that pages or shapes the response (responseParam).
-// NetBox takes one, but it narrows nothing, and the scope's own listing sets
-// those. It is refused before anything is asked.
+// refuses a parameter that pages or shapes the response (responseParam) where
+// it would cost the scope addresses, before anything is asked. NetBox takes
+// one, but it narrows nothing: given with no filter, the scope would be the
+// whole address table, though FiltersNarrow lets it through. Beside a
+// filter, one that skips rows or strips what the scope reads
+// (scopeBreakingParams) is refused, and the rest are sent as they always
+// were: ordering sorts, and the listing sets its own limit.
 func (p *Provider) checkScopeFilters(ctx context.Context, objectType string, filters []provider.Filter) error {
+	narrows, shaping := false, ""
 	for _, f := range filters {
-		if key, _, ok := filterParam(f); ok && responseParam(key) {
+		key, _, ok := filterParam(f)
+		switch {
+		case !ok:
+		case scopeBreakingParams[key]:
 			return &unknownFilterError{objectType: objectType, param: key, notAFilter: true}
+		case responseParam(key):
+			if shaping == "" {
+				shaping = key
+			}
+		default:
+			narrows = true
 		}
 	}
+	if !narrows && shaping != "" {
+		return &unknownFilterError{objectType: objectType, param: shaping, notAFilter: true}
+	}
 	return p.checkFilters(ctx, objectType, filters)
+}
+
+// scopeBreakingParams are the response parameters that cost a scope addresses
+// even beside a filter: offset and start skip rows, and fields, omit, exclude
+// and brief strip the properties the scope and its enrichment read.
+var scopeBreakingParams = map[string]bool{
+	offsetParam: true, startParam: true,
+	fieldsParam: true, "omit": true, excludeParam: true, "brief": true,
 }
 
 // checkFilters refuses a filter NetBox would ignore on a listing of

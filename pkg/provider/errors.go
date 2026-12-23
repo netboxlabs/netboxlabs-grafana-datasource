@@ -56,8 +56,9 @@ const (
 	// parameter it doesn't know with every row.
 	ErrorKindUnknownFilter ErrorKind = "unknown-filter"
 	// ErrorKindNotAFilter is a parameter that pages or shapes the upstream's
-	// answer (ordering, limit, brief) given as a filter where only a filter
-	// will do (Filter, ObjectType): it narrows nothing.
+	// answer (ordering, offset, brief) given as a filter where it would cost
+	// the answer rows (Filter, ObjectType): with no filter beside it, as it
+	// narrows nothing, or one that skips rows or strips what is read.
 	ErrorKindNotAFilter ErrorKind = "not-a-filter"
 	// ErrorKindUpstream is any other identified upstream refusal. Status carries
 	// the code; there is nothing more specific to say.

@@ -474,11 +474,12 @@ func TestQueryError_TooManyIDs(t *testing.T) {
 	}
 }
 
-// A parameter that shapes NetBox's answer, given as a scope's filter, is
-// refused as not a filter: there is no typo to look for, it has to go.
+// A parameter that pages or shapes NetBox's answer, given as a scope's filter
+// where it would cost the scope addresses, is refused as not a filter: there
+// is no typo to look for, it has to go.
 func TestQueryError_NotAFilter(t *testing.T) {
 	err := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindNotAFilter, Filter: "ordering", ObjectType: "ipam/ip-addresses"}}
-	want := `"ordering" isn't a filter on ipam/ip-addresses: it shapes NetBox's answer and leaves no address out. Remove it from the scope's filters.`
+	want := `"ordering" isn't a filter on ipam/ip-addresses: it pages or shapes NetBox's answer instead of choosing addresses, and here it would cost the scope some. Remove it from the scope's filters.`
 	if got := queryErrorMessage(err, false); got != want {
 		t.Errorf("message = %q, want %q", got, want)
 	}

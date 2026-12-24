@@ -406,6 +406,72 @@ func TestTruncationMessageQuotesTheFetchedCount(t *testing.T) {
 	}
 }
 
+// A graph's notes (a replica's "Data as of …") reach the dashboard as info
+// notices on both shapes; NetBox mode writes none, so its frames are as they
+// were.
+func TestTopology_NotesBecomeFrameNotices(t *testing.T) {
+	note := "Data as of 2026-10-23 15:00:00 UTC (replica-cache)."
+	for _, queryType := range []string{"topology", "topology-edges"} {
+		g := fabric()
+		g.Total, g.Fetched, g.Notes = len(g.Nodes), len(g.Nodes), []string{note}
+		d := newTestDatasource(&fakeProvider{graph: g})
+		resp := d.query(context.Background(), backend.DataQuery{RefID: "A", JSON: []byte(`{"queryType":"` + queryType + `","limit":100}`)}, consumerDashboard)
+		if resp.Error != nil {
+			t.Fatalf("%s: %v", queryType, resp.Error)
+		}
+		f := resp.Frames[0]
+		if f.Meta == nil || len(f.Meta.Notices) != 1 || f.Meta.Notices[0].Text != note || f.Meta.Notices[0].Severity != data.NoticeSeverityInfo {
+			t.Errorf("%s: first frame's notices %+v, want the note as info", queryType, f.Meta)
+		}
+	}
+	g := fabric()
+	d := newTestDatasource(&fakeProvider{graph: g})
+	resp := d.query(context.Background(), backend.DataQuery{RefID: "A", JSON: []byte(`{"queryType":"topology","limit":100}`)}, consumerDashboard)
+	for _, f := range resp.Frames {
+		if f.Meta != nil && len(f.Meta.Notices) != 0 {
+			t.Errorf("a graph without notes gained notices: %+v", f.Meta.Notices)
+		}
+	}
+}
+
+// A dashboard still draws a partial graph, but says so on both shapes: the
+// device cap as info, each edge-set gap as a warning. The node graph used to
+// drop both, so a device missing links looked like one with fewer links.
+func TestTopology_GapsBecomeFrameNotices(t *testing.T) {
+	warning := "Some links could not be read."
+	note := "Data as of 2026-10-23 15:00:00 UTC (replica-cache)."
+	for _, queryType := range []string{"topology", "topology-edges"} {
+		g := fabric()
+		g.Total, g.Fetched, g.MaxRows = 40, len(g.Nodes), 10000
+		g.Warnings, g.Notes = []string{warning}, []string{note}
+		d := newTestDatasource(&fakeProvider{graph: g})
+		resp := d.query(context.Background(), backend.DataQuery{RefID: "A", JSON: []byte(`{"queryType":"` + queryType + `","limit":100}`)}, consumerDashboard)
+		if resp.Error != nil {
+			t.Fatalf("%s: %v", queryType, resp.Error)
+		}
+		f := resp.Frames[0]
+		if f.Meta == nil || len(f.Meta.Notices) != 3 {
+			t.Fatalf("%s: first frame's notices %+v, want the cap, the warning and the note", queryType, f.Meta)
+		}
+		if n := f.Meta.Notices[0]; n.Severity != data.NoticeSeverityInfo || !strings.Contains(n.Text, "of 40 matching devices") {
+			t.Errorf("%s: notice 0 = %+v, want the device cap as info", queryType, n)
+		}
+		if n := f.Meta.Notices[1]; n.Severity != data.NoticeSeverityWarning || n.Text != warning {
+			t.Errorf("%s: notice 1 = %+v, want the link gap as a warning", queryType, n)
+		}
+		if n := f.Meta.Notices[2]; n.Severity != data.NoticeSeverityInfo || n.Text != note {
+			t.Errorf("%s: notice 2 = %+v, want the note as info", queryType, n)
+		}
+		// The panel shows every frame's notices, so the node graph's edges
+		// frame stays bare or each one would appear twice.
+		for _, other := range resp.Frames[1:] {
+			if other.Meta != nil && len(other.Meta.Notices) != 0 {
+				t.Errorf("%s: frame %q repeats notices %+v", queryType, other.Name, other.Meta.Notices)
+			}
+		}
+	}
+}
+
 // interfaceRows indexes the frame by "device->peer" so a test can read one
 // row's interface columns without depending on row order.
 func interfaceRows(t *testing.T, f *data.Frame) map[string][4]string {

@@ -466,6 +466,9 @@ func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provide
 	// One schema budget for every schema wait this call makes: the nested
 	// columns' (schemaProperties) and the filter check's.
 	ctx = p.withSchemaBudget(ctx)
+	// "dcim/devices/" reaches the endpoint the schema lists as dcim/devices
+	// (apiURL), and is checked and cached as that one.
+	spec.ObjectType = strings.Trim(spec.ObjectType, "/")
 	if spec.ObjectType == "" {
 		return nil, fmt.Errorf("objectType is required")
 	}

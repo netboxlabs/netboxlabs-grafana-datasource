@@ -1335,6 +1335,26 @@ func TestCheck_RefusesANegatedResponseParam(t *testing.T) {
 	}
 }
 
+// An object type spelt with slashes reaches the endpoint the schema lists
+// without them, and is checked as that one: ordering__n is refused unasked,
+// as for dcim/devices, not asked about and sent.
+func TestQuery_AnObjectTypeWithSlashesIsCheckedAsWithout(t *testing.T) {
+	for _, objectType := range []string{"dcim/devices/", "/dcim/devices"} {
+		p, c := scopeFake{}.start(t)
+		_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: objectType,
+			Filters: []provider.Filter{{Field: "ordering", Operator: "n", Value: "name"}}})
+		if u := provider.Classify(err); u == nil || u.Filter != "ordering__n" {
+			t.Errorf("%s: err = %v, want ordering__n refused", objectType, err)
+		}
+		if n := c.listings.Load(); n != 0 {
+			t.Errorf("%s: the listing ran %d times, want none", objectType, n)
+		}
+		if n := c.probes.Load(); n != 0 {
+			t.Errorf("%s: NetBox was asked %d times, want none", objectType, n)
+		}
+	}
+}
+
 // Without a schema listing the endpoint, a negation of a response parameter
 // isn't refused unasked: a model may have a filter of that name (Query yields
 // fields to one). It is asked about as any other, and NetBox 4.6 and later

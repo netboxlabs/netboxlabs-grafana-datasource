@@ -185,7 +185,14 @@ datasources:
 > object type are offered. There is no more picking an operator that the API silently ignores
 > and returns unfiltered results for. This needs no setup (NetBox always exposes its schema);
 > if the schema can't be read, the editor falls back to the discovered columns with all
-> operators available.
+> operators available. A filter NetBox doesn't know, such as a misspelled field or an
+> operator typed by hand, fails the query and names the filter, instead of returning every
+> row. Filters the schema lists are sent as they are. Any other, every `cf_` filter
+> included, is checked with a few one-row requests to NetBox, and the answer is kept for
+> five minutes. While NetBox is slow to answer, the filter runs unchecked. A true-or-false
+> filter takes one `true` or `false`; a value NetBox would drop, such as a typo or `1`, or
+> both at once, fails the query. A variable's **All** on one needs a Custom all value of
+> `$__all`.
 
 > Filter rows stack with **AND**, but NetBox combines _repeated_ parameters with **OR**, so
 > two rows that resolve to the same NetBox parameter (two `name contains` rows, say) are

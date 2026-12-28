@@ -48,6 +48,8 @@ DEVICES = {
     ],
 }
 
+DEVICE_STATUSES = {"offline", "active", "planned", "staged", "failed", "inventory", "decommissioning"}
+
 CHANGES = {
     "count": 1,
     "next": None,
@@ -147,14 +149,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send({"detail": "auth required"}, status=403)
             return self._send({"netbox-version": "4.6.0"})
         if path == "/api/dcim/devices/":
-            # Honors the site filter (by slug, repeated params are OR) as NetBox
-            # does, so a spec can tell a dropped filter from one that was sent and
-            # matched nothing. The count follows the rows for the reason above.
-            sites = parse_qs(urlsplit(self.path).query).get("site")
-            if sites:
-                rows = [d for d in DEVICES["results"] if d["site"]["slug"] in sites]
-                return self._send({"count": len(rows), "next": None, "results": rows})
-            return self._send(DEVICES)
+            # Honors the site filter (by slug) and the status filter as NetBox
+            # does, repeated params OR'd, so a spec can tell a dropped filter from
+            # one that was sent and matched nothing. A status that isn't a device
+            # status is NetBox's 400 naming the filter. The plugin checks a filter
+            # before sending it and refuses one NetBox would ignore, so a filter a
+            # spec or provisioned rule sends has to be one this stub applies. The
+            # count follows the rows for the reason above.
+            q = parse_qs(urlsplit(self.path).query)
+            rows = DEVICES["results"]
+            if q.get("site"):
+                rows = [d for d in rows if d["site"]["slug"] in q["site"]]
+            if q.get("status"):
+                bad = [s for s in q["status"] if s not in DEVICE_STATUSES]
+                if bad:
+                    return self._send(
+                        {"status": [f"Select a valid choice. {bad[0]} is not one of the available choices."]},
+                        status=400,
+                    )
+                rows = [d for d in rows if d["status"]["value"] in q["status"]]
+            return self._send({"count": len(rows), "next": None, "results": rows})
         if path == "/api/ipam/ip-addresses/":
             # parent= (prefix scope) and address= (the list path's lookup),
             # repeated params OR'd, as NetBox does. Count follows the rows.

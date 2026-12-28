@@ -135,15 +135,17 @@ func TestBranchCaches_NameAndSchemaIDAreOneEntry(t *testing.T) {
 
 // Entries were only ever overwritten by the same key, so a branch that was
 // merged and deleted stayed cached for the life of the process. Writing a
-// schema or fields entry now drops the ones that have expired. The custom-field
-// index is the exception: an expired SUCCESSFUL index is the fallback a failed
-// refetch publishes back (customFieldTypes), so it must outlive its expiry.
+// schema or fields entry now drops the ones that have expired, a schema once
+// past schemaStaleKeep too, as the filter check judges by an expired one a
+// while. The custom-field index is the exception: an expired SUCCESSFUL index
+// is the fallback a failed refetch publishes back (customFieldTypes), so it
+// must outlive its expiry.
 func TestBranchCaches_ExpiredEntriesAreDroppedOnWrite(t *testing.T) {
 	srv := newBranchCacheServer(t, "", 0)
 	p := New(srv.URL, "tok", &http.Client{Timeout: 5 * time.Second})
 	past := time.Now().Add(-time.Minute)
 	p.mu.Lock()
-	p.schemaByBranch = map[string]schemaCacheEntry{"gone": {expiry: past}}
+	p.schemaByBranch = map[string]schemaCacheEntry{"gone": {expiry: past.Add(-schemaStaleKeep)}}
 	p.fields["dcim/devices\x00gone"] = fieldsCacheEntry{expiry: past}
 	if p.customFieldsByBranch == nil {
 		p.customFieldsByBranch = map[string]customFieldTypesEntry{}

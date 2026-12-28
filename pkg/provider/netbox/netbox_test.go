@@ -223,7 +223,7 @@ func TestObjectTypes_CutWalkIsNotCached(t *testing.T) {
 }
 
 func TestQuery_FlattensAndJoins(t *testing.T) {
-	p := newTestProvider(t)
+	p := declareFilters(newTestProvider(t), "dcim/devices", "role")
 	res, err := p.Query(context.Background(), provider.QuerySpec{
 		ObjectType: "dcim/devices",
 		Filters:    []provider.Filter{{Field: "role", Operator: "", Value: "leaf"}},

@@ -2,6 +2,7 @@ package netbox
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 
@@ -91,6 +92,10 @@ type openAPIParam struct {
 	// ["boolean","null"] is not "boolean", so the gate declines the operator
 	// rather than offering one NetBox may reject.
 	Type string
+	// NullableBoolean is a union of "boolean" and "null", as OpenAPI 3.1 types
+	// a nullable boolean. The filter check judges its value as a boolean's
+	// (parseFilterSchema); the editor's gate doesn't read it.
+	NullableBoolean bool
 }
 
 // UnmarshalJSON decodes a parameter without ever failing the document; see
@@ -118,17 +123,37 @@ func (p *openAPIParam) UnmarshalJSON(b []byte) error {
 	var typ string
 	if json.Unmarshal(sch.Type, &typ) == nil {
 		p.Type = typ
+		return nil
+	}
+	var union []string
+	if json.Unmarshal(sch.Type, &union) == nil && len(union) == 2 {
+		p.NullableBoolean = slices.Contains(union, "boolean") && slices.Contains(union, "null")
 	}
 	return nil
 }
 
 // parseFilterFields parses a NetBox OpenAPI schema into objectType -> filter fields.
 func parseFilterFields(schema []byte) (map[string][]provider.FilterField, error) {
+	fields, _, err := parseFilterSchema(schema)
+	return fields, err
+}
+
+// parseFilterSchema is parseFilterFields plus, per object type, every query
+// parameter its list endpoint declares, exactly as named, with the type it
+// declares ("" for none openAPIParam can read, "boolean" for a nullable
+// boolean). The fields are what the editor offers; the parameters are what
+// NetBox answers to, which the fields can't say: a lookup outside
+// operatorOrder (tag__any) is dropped from them, and so is an __empty that
+// isn't a BooleanFilter. A filter checked against the fields would refuse the
+// first; checked against the parameters it is judged as NetBox judges it
+// (checkFilters), a boolean one by its values too.
+func parseFilterSchema(schema []byte) (map[string][]provider.FilterField, map[string]map[string]string, error) {
 	var doc openAPIDoc
 	if err := json.Unmarshal(schema, &doc); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := map[string][]provider.FilterField{}
+	declared := map[string]map[string]string{}
 	for path, item := range doc.Paths {
 		if item.Get == nil {
 			continue
@@ -156,12 +181,19 @@ func parseFilterFields(schema []byte) (map[string][]provider.FilterField, error)
 		// plus each param's declared schema type (needed by the __empty gate below).
 		present := map[string]bool{}
 		paramType := map[string]string{}
+		// checkedType is paramType with a nullable boolean as "boolean": the
+		// type the filter check judges a value by.
+		checkedType := map[string]string{}
 		var order []string
 		for _, pr := range item.Get.Parameters {
 			if pr.In == "query" {
 				if !present[pr.Name] {
 					order = append(order, pr.Name)
 					paramType[pr.Name] = pr.Type
+					checkedType[pr.Name] = pr.Type
+					if pr.NullableBoolean {
+						checkedType[pr.Name] = "boolean"
+					}
 				}
 				present[pr.Name] = true
 			}
@@ -257,6 +289,7 @@ func parseFilterFields(schema []byte) (map[string][]provider.FilterField, error)
 		}
 		sort.SliceStable(fields, func(i, j int) bool { return fields[i].Name < fields[j].Name })
 		out[objectType] = fields
+		declared[objectType] = checkedType
 	}
-	return out, nil
+	return out, declared, nil
 }

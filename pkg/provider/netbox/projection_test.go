@@ -926,6 +926,7 @@ func (f *filterRejectingNetBox) start(t *testing.T) *Provider {
 func TestQueryDoesNotRefetchWhenAFilterCausedThe400(t *testing.T) {
 	spy := &listSpy{}
 	p := (&filterRejectingNetBox{poison: "speed__empty", spy: spy, objects: siteFixtures()}).start(t)
+	declareFilters(p, "dcim/sites", "speed__empty")
 
 	_, err := p.Query(context.Background(), provider.QuerySpec{
 		ObjectType: "dcim/sites",
@@ -1240,6 +1241,7 @@ func TestQueryDoesNotRefetchWhenALongFilterErrorWasTruncated(t *testing.T) {
 	p := (&scriptedNetBox{spy: spy, objects: siteFixtures(), replies: []scriptedReply{
 		{status: http.StatusBadRequest, body: netboxFilterError400},
 	}}).start(t)
+	declareFilters(p, "dcim/sites", "id", "face", "airflow", "status", "created__gte")
 
 	_, err := p.Query(context.Background(), provider.QuerySpec{
 		ObjectType: "dcim/sites",

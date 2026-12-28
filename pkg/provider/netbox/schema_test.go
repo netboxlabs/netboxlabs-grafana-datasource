@@ -208,6 +208,40 @@ func TestParseFilterFields_EmptyOnlyWhenParamIsBoolean(t *testing.T) {
 	}
 }
 
+// The declared parameters are what NetBox answers to, which the editor's
+// fields can't say: a lookup outside the operators the editor offers
+// (tag__any) and an __empty that isn't a BooleanFilter (speed__empty) are
+// dropped from the fields but are still parameters NetBox knows, and a scope
+// filter on one must not be refused as unknown (checkScopeFilters). Each
+// keeps the type it declares: a boolean one is judged by its values too.
+func TestParseFilterSchema_KeepsEveryDeclaredParam(t *testing.T) {
+	_, params, err := parseFilterSchema([]byte(`{"paths":{"/api/dcim/interfaces/":{"get":{"parameters":[
+		{"name":"tag","in":"query","schema":{"type":"string"}},
+		{"name":"tag__any","in":"query","schema":{"type":"string"}},
+		{"name":"speed","in":"query","schema":{"type":"integer"}},
+		{"name":"speed__empty","in":"query","schema":{"type":"array","items":{"type":"integer"}}},
+		{"name":"mtu__empty","in":"query","schema":{"type":"boolean"}},
+		{"name":"enabled","in":"query","schema":{"type":["boolean","null"]}},
+		{"name":"mgmt_only","in":"query","schema":{"type":["null","boolean"]}},
+		{"name":"label","in":"query","schema":{"type":["string","null"]}},
+		{"name":"id","in":"path","schema":{"type":"integer"}}]}}}}`))
+	if err != nil {
+		t.Fatalf("parseFilterSchema: %v", err)
+	}
+	got := params["dcim/interfaces"]
+	for n, typ := range map[string]string{"tag": "string", "tag__any": "string", "speed": "integer", "speed__empty": "array", "mtu__empty": "boolean",
+		// A nullable boolean, as OpenAPI 3.1 types one, is judged as a boolean;
+		// another union declares no type.
+		"enabled": "boolean", "mgmt_only": "boolean", "label": ""} {
+		if got, ok := got[n]; !ok || got != typ {
+			t.Errorf("%s: declared %q, present %v, want declared %q", n, got, ok, typ)
+		}
+	}
+	if _, ok := got["id"]; ok {
+		t.Error("a path parameter isn't a query parameter")
+	}
+}
+
 // TestParseFilterFields_OddParamSurvivesAsOneParam pins the blast radius of a
 // query parameter we cannot fully read. /api/schema/ is ~10 MB with >12k GET
 // query params; a strict decoder fails the WHOLE json.Unmarshal on the first

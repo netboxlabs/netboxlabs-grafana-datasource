@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
 
 	"github.com/netboxlabs/netboxlabs-grafana-datasource/pkg/provider"
@@ -156,7 +157,7 @@ func (d *Datasource) handleQuery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if req.ObjectType == "" {
+	if strings.Trim(req.ObjectType, "/") == "" {
 		writeError(w, http.StatusBadRequest, errMsg("objectType is required"))
 		return
 	}
@@ -189,10 +190,17 @@ func writeError(w http.ResponseWriter, status int, err error) {
 }
 
 // writeProviderError logs the raw provider error (sanitized) and writes the
-// user-facing mapped message, so raw NetBox API errors aren't surfaced.
+// user-facing mapped message, so raw NetBox API errors aren't surfaced. A
+// request that could never work as written (queryErrorStatus), such as a
+// filter NetBox would ignore, is a 400, as QueryData reports it; anything
+// upstream is a 502.
 func (d *Datasource) writeProviderError(w http.ResponseWriter, err error) {
 	log.DefaultLogger.Warn("netbox resource error", "detail", sanitizeLog(err.Error()))
-	writeError(w, http.StatusBadGateway, errMsg(queryErrorMessage(err, d.viaProxy)))
+	status := http.StatusBadGateway
+	if queryErrorStatus(err) == backend.StatusBadRequest {
+		status = http.StatusBadRequest
+	}
+	writeError(w, status, errMsg(queryErrorMessage(err, d.viaProxy)))
 }
 
 type errMsg string

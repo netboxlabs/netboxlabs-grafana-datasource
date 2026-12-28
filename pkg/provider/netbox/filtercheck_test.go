@@ -1365,3 +1365,44 @@ func TestPositiveVerdict_ARowTurnedBetweenReads(t *testing.T) {
 		t.Errorf("the listing ran %d times, want once", n)
 	}
 }
+
+// A negation sent with a value its positive form refuses can't be judged by
+// the rows that form matches. NetBox builds a negation from the same filter,
+// so one it applies refuses the value too, naming it, and one that answers is
+// one it ignores. cf__legacy validates its values and has no negation;
+// cf_rack_u__n is one NetBox applies.
+func TestResolveScope_ANegationWithAValueItsFilterRefuses(t *testing.T) {
+	p, c := scopeFake{}.start(t)
+	_, err := p.ResolveScope(context.Background(),
+		[]provider.Filter{{Field: "cf__legacy", Operator: "n", Value: "true"}}, []string{"ip"}, 10)
+	if u := provider.Classify(err); u == nil || u.Filter != "cf__legacy__n" {
+		t.Fatalf("err = %v, want cf__legacy__n refused", err)
+	}
+	if n := c.listings.Load(); n != 0 {
+		t.Errorf("the listing ran %d times, want none", n)
+	}
+
+	p, _ = scopeFake{}.start(t)
+	if _, err := p.ResolveScope(context.Background(),
+		[]provider.Filter{{Field: "cf_rack_u", Operator: "n", Value: "true"}}, []string{"ip"}, 10); err != nil {
+		t.Errorf("err = %v, want cf_rack_u__n sent: NetBox reads it", err)
+	}
+}
+
+// A custom-field filter is asked about before a nested column waits on the
+// schema, so a quick answer refuses a misspelled one even while a cold schema
+// read holds the rest of the query's wait.
+func TestQuery_ACustomFieldIsAskedBeforeTheSchemaIsWaitedOn(t *testing.T) {
+	p, c := scopeFake{schemaDelay: 2 * time.Second}.start(t)
+	p.namesWaitOverride = 500 * time.Millisecond
+	_, err := p.Query(context.Background(), provider.QuerySpec{
+		ObjectType: "dcim/devices", Fields: []string{"name", "tenant__name"},
+		Filters: []provider.Filter{{Field: "cf_owner_reff", Value: "acme"}},
+	})
+	if u := provider.Classify(err); u == nil || u.Filter != "cf_owner_reff" {
+		t.Fatalf("err = %v, want cf_owner_reff refused", err)
+	}
+	if n := c.listings.Load(); n != 0 {
+		t.Errorf("the listing ran %d times, want none", n)
+	}
+}

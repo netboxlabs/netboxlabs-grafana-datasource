@@ -85,7 +85,8 @@ var scopeBreakingParams = map[string]bool{
 // together, and in a call with a schema budget no longer than it has left
 // (checkWait): a cold, slow or failing NetBox must not hold a query, nor fail
 // a rule that may be right. Every question is put at once, a cf_ one before
-// the schema is waited on, and each runs apart from the call (askIgnored): one
+// the schema is waited on, here or by the caller (askCustomFields), and each
+// runs apart from the call (askIgnored): one
 // not answered in time is sent unchecked, and its answer is kept for the next
 // call. A schema read before still says what the endpoint declares once it
 // has expired, while it is read again for the next call without waiting, or
@@ -162,6 +163,19 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 		}
 	}
 	return nil
+}
+
+// askCustomFields puts checkFilters' questions about filters' custom fields
+// (cf_) to NetBox without waiting for the answers. A caller that waits on
+// something else first, as Query waits on the schema for a nested column,
+// starts them before it: checkFilters then joins them (askIgnored), and the
+// time spent waiting is time NetBox has had to answer.
+func (p *Provider) askCustomFields(ctx context.Context, objectType string, filters []provider.Filter) {
+	for _, f := range filters {
+		if key, values, ok := filterParam(f); ok && !responseParam(key) && strings.HasPrefix(key, cfPrefix) {
+			p.askIgnored(ctx, objectType, key, values)
+		}
+	}
 }
 
 // cachedSchemaParams is the query parameters objectType declares in the last
@@ -477,9 +491,23 @@ func (p *Provider) rowsExist(ctx context.Context, objectType string) verdict {
 // the rows holding the value exactly: a __n that keeps the first row is read
 // further (exactNegationVerdict). A 400 there is the negation's, as the
 // positive form alone was taken, when it names the negation: NetBox reads it.
+//
+// A positive form that refuses the values, naming itself, matches no rows to
+// judge by. The negation is sent alone instead. NetBox builds it from the
+// same filter, so applied, it refuses those values too, naming itself;
+// answered, it is ignored, and would have listed every row.
 func (p *Provider) negationVerdict(ctx context.Context, objectType, key, positive string, values []string) verdict {
-	first, _, ok := p.firstRow(ctx, objectType, url.Values{positive: values}, "")
+	first, refused, ok := p.firstRow(ctx, objectType, url.Values{positive: values}, positive)
 	switch {
+	case refused:
+		_, invalid, ok := p.firstRow(ctx, objectType, url.Values{key: values}, key)
+		switch {
+		case !ok:
+			return verdictUnknown
+		case invalid:
+			return verdictApplied
+		}
+		return verdictIgnored
 	case !ok:
 		return verdictUnknown
 	case first == "":

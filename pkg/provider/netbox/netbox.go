@@ -503,6 +503,18 @@ func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provide
 		limit = 1
 	}
 
+	// Repeated ids are sent once: an id names one object whatever its count.
+	if ids := q[idParam]; len(ids) > 1 {
+		q[idParam] = dedupeIDs(ids)
+	}
+	if n := len(q[idParam]); n > maxFilterIDs {
+		return nil, &tooManyIDsError{ids: n}
+	}
+	// A custom-field filter is asked about now, before a nested column waits on
+	// the schema below, so that wait doesn't also spend the time NetBox has to
+	// answer it (askCustomFields). checkFilters joins the question.
+	p.askCustomFields(ctx, spec.ObjectType, spec.Filters)
+
 	// The properties of the selection NetBox can serialize — everything the
 	// caller asked for except the columns computed below. Both the projection
 	// and its safety net reason about THIS list, never spec.Fields: a computed
@@ -546,17 +558,10 @@ func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provide
 	// pages by offset: cursor mode has no counts to sum. Decided here, before
 	// the sort, so a batched query's sort is applied rather than refused for
 	// fast paging.
-	// Repeated ids are sent once: an id names one object whatever its count.
-	if ids := q[idParam]; len(ids) > 1 {
-		q[idParam] = dedupeIDs(ids)
-	}
-	if n := len(q[idParam]); n > maxFilterIDs {
-		return nil, &tooManyIDsError{ids: n}
-	}
 	// A filter NetBox would ignore is refused before anything is fetched
 	// (checkFilters): NetBox would answer every row, and a count or a table
-	// would say nothing of it. Asked after the refusals above, which need no
-	// request.
+	// would say nothing of it. Its questions are put after the refusals above,
+	// which need no request.
 	if err := p.checkFilters(ctx, spec.ObjectType, spec.Filters); err != nil {
 		return nil, err
 	}

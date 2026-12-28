@@ -5,8 +5,10 @@
 - **A query refuses a filter NetBox doesn't know.** NetBox ignores one and
   returns every row, so a misspelled filter widened a panel, a variable, a count
   alert, a topology or an IP-enrichment scope to the whole table. The query now
-  fails, naming the filter. A scope also refuses a paging or shaping parameter
-  that would cost it addresses, such as `offset` or `fields`.
+  fails, naming the filter. So does a true-or-false filter given a value NetBox
+  would drop, such as `1`, or both values, as a variable's All sends unless its
+  Custom all value is `$__all`. A scope also refuses a paging or shaping
+  parameter that would cost it addresses, such as `offset` or `fields`.
 
 ## 1.2.0 (2026-12-21)
 

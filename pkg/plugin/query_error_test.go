@@ -498,6 +498,36 @@ func TestQueryError_NotAFilter(t *testing.T) {
 	}
 }
 
+// A boolean filter given a value NetBox can't read, or several, is refused
+// before the listing: NetBox would drop the value and the filter with it, or
+// read only the last. The message says what it reads, and how a variable's
+// All, which sends both or a token of its own, drops the filter instead; the
+// values themselves aren't echoed.
+func TestQueryError_NotABoolean(t *testing.T) {
+	err := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindNotABoolean, Filter: "cf_flag", ObjectType: "ipam/ip-addresses"}}
+	want := `NetBox reads "cf_flag" on ipam/ip-addresses as a single true or false. It would ignore any other value, and all but the last of several, so the query wouldn't return the rows it asks for. Set it to true or to false; for a variable's All, give the variable a Custom all value of $__all, which drops the filter.`
+	if got := queryErrorMessage(err, false); got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if got := queryErrorStatus(err); got != backend.StatusBadRequest {
+		t.Errorf("status = %v, want bad request", got)
+	}
+}
+
+// A filter NetBox would ignore with the value given, as one it doesn't have
+// or a boolean that can't read it, where its answers couldn't say which, is
+// refused without claiming either: the reader checks both.
+func TestQueryError_IgnoredValue(t *testing.T) {
+	err := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindIgnoredValue, Filter: "stauts", ObjectType: "dcim/devices"}}
+	want := `NetBox would ignore "stauts" on dcim/devices with this value: it has no such filter, or reads it only as a single true or false. It would return the rows the filter was meant to leave out. Check the field name and the value.`
+	if got := queryErrorMessage(err, false); got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if got := queryErrorStatus(err); got != backend.StatusBadRequest {
+		t.Errorf("status = %v, want bad request", got)
+	}
+}
+
 // A filter NetBox doesn't list is refused before the listing: NetBox would
 // ignore it and the query would widen. The message names the
 // parameter as it would be sent, bounded like every echoed string, and the

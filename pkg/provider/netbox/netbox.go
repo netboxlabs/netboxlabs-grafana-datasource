@@ -215,8 +215,8 @@ type objectTypeFlight struct {
 type schemaCacheEntry struct {
 	filters map[string][]provider.FilterField
 	// params is every query parameter each list endpoint declares, by object
-	// type (parseFilterSchema).
-	params map[string]map[string]bool
+	// type, with the type it declares (parseFilterSchema).
+	params map[string]map[string]string
 	dims   dimIndex
 	expiry time.Time
 }

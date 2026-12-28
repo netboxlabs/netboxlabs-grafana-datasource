@@ -212,24 +212,26 @@ func TestParseFilterFields_EmptyOnlyWhenParamIsBoolean(t *testing.T) {
 // fields can't say: a lookup outside the operators the editor offers
 // (tag__any) and an __empty that isn't a BooleanFilter (speed__empty) are
 // dropped from the fields but are still parameters NetBox knows, and a scope
-// filter on one must not be refused as unknown (checkScopeFilters).
+// filter on one must not be refused as unknown (checkScopeFilters). Each
+// keeps the type it declares: a boolean one is judged by its values too.
 func TestParseFilterSchema_KeepsEveryDeclaredParam(t *testing.T) {
 	_, params, err := parseFilterSchema([]byte(`{"paths":{"/api/dcim/interfaces/":{"get":{"parameters":[
 		{"name":"tag","in":"query","schema":{"type":"string"}},
 		{"name":"tag__any","in":"query","schema":{"type":"string"}},
 		{"name":"speed","in":"query","schema":{"type":"integer"}},
 		{"name":"speed__empty","in":"query","schema":{"type":"array","items":{"type":"integer"}}},
+		{"name":"mtu__empty","in":"query","schema":{"type":"boolean"}},
 		{"name":"id","in":"path","schema":{"type":"integer"}}]}}}}`))
 	if err != nil {
 		t.Fatalf("parseFilterSchema: %v", err)
 	}
 	got := params["dcim/interfaces"]
-	for _, n := range []string{"tag", "tag__any", "speed", "speed__empty"} {
-		if !got[n] {
-			t.Errorf("%s is declared but missing from the params: %v", n, got)
+	for n, typ := range map[string]string{"tag": "string", "tag__any": "string", "speed": "integer", "speed__empty": "array", "mtu__empty": "boolean"} {
+		if got, ok := got[n]; !ok || got != typ {
+			t.Errorf("%s: declared %q, present %v, want declared %q", n, got, ok, typ)
 		}
 	}
-	if got["id"] {
+	if _, ok := got["id"]; ok {
 		t.Error("a path parameter isn't a query parameter")
 	}
 }

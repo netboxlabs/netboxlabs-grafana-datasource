@@ -43,13 +43,13 @@ func declareFilters(p *Provider, objectType string, params ...string) *Provider 
 	}
 	e := p.schemaByBranch[""]
 	if e.params == nil {
-		e.params = map[string]map[string]bool{}
+		e.params = map[string]map[string]string{}
 	}
 	if e.params[objectType] == nil {
-		e.params[objectType] = map[string]bool{}
+		e.params[objectType] = map[string]string{}
 	}
 	for _, k := range params {
-		e.params[objectType][k] = true
+		e.params[objectType][k] = "string"
 	}
 	e.expiry = time.Now().Add(time.Hour)
 	p.schemaByBranch[""] = e
@@ -70,9 +70,12 @@ const (
 	// validatedFilter answers 400 on a value it doesn't take (a number, a
 	// date, a slug), and otherwise matches as textFilter does.
 	validatedFilter
-	// booleanFilter drops a value it can't read; true is the first two rows,
-	// false the other three.
+	// booleanFilter drops a value it can't read, as NetBox's own do
+	// (readsSelect); true is the first two rows, false the other three.
 	booleanFilter
+	// widgetBooleanFilter is booleanFilter reading as a plugin's REST
+	// framework one may (readsWidget): 1 and 0 too, in any case.
+	widgetBooleanFilter
 	// negatedTextFilter is every row but those holding the value.
 	negatedTextFilter
 	// negatedValidatedFilter is negatedTextFilter that validates as
@@ -108,9 +111,16 @@ func (k fakeFilter) rows(v string) (rows uint8, others bool, status int) {
 		return 0, false, http.StatusOK
 	case booleanFilter:
 		switch v {
-		case "true":
+		case "true", "True", "2":
 			return fakeMatched, false, http.StatusOK
-		case "false":
+		case "false", "False", "3":
+			return fakeRows &^ fakeMatched, false, http.StatusOK
+		}
+	case widgetBooleanFilter:
+		switch strings.ToLower(v) {
+		case "true", "1":
+			return fakeMatched, false, http.StatusOK
+		case "false", "0":
 			return fakeRows &^ fakeMatched, false, http.StatusOK
 		}
 	case caseBlindFilter:
@@ -158,7 +168,8 @@ func (k fakeFilter) held(i int) string {
 // as NetBox 4.7.7 builds them; any other parameter is ignored.
 //
 // The schema's (scopeFilterSchema), then two it doesn't list: vrf_id, as if an
-// upgrade added it since the schema was read, and assigned, a boolean. Then
+// upgrade added it since the schema was read, assigned, a boolean, and
+// reachable, a boolean as a plugin may build one (widgetBooleanFilter). Then
 // the custom fields: owner_ref is loose text, case-blind (no lookup but
 // __empty), owner_
 // exact text, _legacy and rack_u integers, flag a boolean, since a date, color
@@ -172,7 +183,7 @@ var fakeNetBoxFilters = map[string]fakeFilter{
 	"tag": validatedFilter, "tag__n": negatedValidatedFilter, "tag__any": validatedFilter,
 	"mask_length": validatedFilter, "mask_length__gte": validatedFilter, "q": textFilter,
 
-	"vrf_id": validatedFilter, "vrf_id__n": negatedValidatedFilter, "assigned": booleanFilter,
+	"vrf_id": validatedFilter, "vrf_id__n": negatedValidatedFilter, "assigned": booleanFilter, "reachable": widgetBooleanFilter,
 	"serial": caseBlindFilter, "serial__n": negatedExactFilter,
 
 	"cf_owner_ref": caseBlindFilter, "cf_owner_ref__empty": booleanFilter,
@@ -208,6 +219,7 @@ type scopeFake struct {
 	cursor                    bool          // the provider pages its listings by cursor
 	oldNetBox                 bool          // NetBox before 4.6: start is ignored, and every answer counted
 	flip                      bool          // the first row's boolean turns from true to false once NetBox has answered true
+	failTrue                  bool          // refuses the check's requests that send a filter true
 }
 
 // scopeFakeCounts is what a scopeFake counts: listings, schema reads, the
@@ -349,6 +361,12 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 			w.WriteHeader(s)
 			return
 		}
+		for k, vs := range q {
+			if f.failTrue && k != "brief" && vs[0] == "true" {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+		}
 		if q.Has("ordering") && q.Has(startParam) && !f.oldNetBox {
 			// NetBox 4.6 and later orders a cursor's pages by primary key only.
 			w.WriteHeader(http.StatusBadRequest)
@@ -389,6 +407,7 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 	}
 	mux.HandleFunc("/api/ipam/ip-addresses/", listing)
 	mux.HandleFunc("/api/dcim/devices/", listing)
+	mux.HandleFunc("/api/plugins/gear/widgets/", listing)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second}, WithCursorPaging(f.cursor))
@@ -923,40 +942,117 @@ func TestQuery_KeepsAnAnswerNetBoxCouldntGiveBriefly(t *testing.T) {
 
 // A parameter is judged by the first row, by primary key, of each answer.
 // One NetBox ignores answers every value with the first of every row; one it
-// applies answers the value no row holds, or true or false, with no rows or
-// another first row. A first row removed meanwhile reads as applied, and the
-// filter is sent.
+// applies answers the value no row holds with no rows or another first row,
+// and a boolean one answers true or false so. On a plugin's endpoint, a
+// boolean one's answer to 1 or 0 says how it reads: as true or false, or
+// dropped; one that fails leaves the reading open and is kept briefly
+// (verdictUnknown). On NetBox's own, it reads as NetBox's do, unasked, and so
+// does a filter whose true or false went unanswered. An answer changed
+// meanwhile, every row's first or a plugin's true or false read again, says
+// nothing of how it reads: it is ignored or boolean, and either way NetBox
+// drops a value no boolean of its kind reads, so it reads as NetBox's code
+// says, kept briefly (verdictUnknown).
 func TestFirstRowVerdict(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		first map[string]int // the first row's id by the value of flag; "" is every row, 0 none
-		want  verdict
+		name    string
+		first   map[string]int // the first row's id by the value of flag; "" is every row, 0 none, -1 a failure
+		then    map[string]int // the first row's id by the value of flag from its second read on
+		want    verdict
+		reading booleanReading
+		core    bool // on an endpoint NetBox serves, not a plugin's
 	}{
-		{"applied, the value no row holds answers none", map[string]int{"": 1}, verdictApplied},
-		{"applied, the value no row holds answers another row", map[string]int{"": 1, probeValue: 7, "true": 1, "false": 1}, verdictApplied},
-		{"applied boolean, false starts later", map[string]int{"": 1, probeValue: 1, "true": 1, "false": 4}, verdictApplied},
-		{"applied boolean, nothing false", map[string]int{"": 1, probeValue: 1, "true": 1}, verdictApplied},
-		{"ignored", map[string]int{"": 1, probeValue: 1, "true": 1, "false": 1}, verdictIgnored},
-		{"ignored, first row removed meanwhile", map[string]int{"": 1, probeValue: 1, "true": 2, "false": 2}, verdictApplied},
-		{"no rows", map[string]int{}, verdictOpen},
+		{"applied, the value no row holds answers none", map[string]int{"": 1}, nil, verdictApplied, readsNoBoolean, false},
+		{"applied, the value no row holds answers another row", map[string]int{"": 1, probeValue: 7, "true": 1, "false": 1}, nil, verdictApplied, readsNoBoolean, false},
+		{"applied boolean, false starts later", map[string]int{"": 1, probeValue: 1, "true": 1, "false": 4, "0": 1}, nil, verdictBoolean, readsSelect, false},
+		{"applied boolean, nothing false", map[string]int{"": 1, probeValue: 1, "true": 1, "0": 1}, nil, verdictBoolean, readsSelect, false},
+		{"applied boolean, true starts later", map[string]int{"": 1, probeValue: 1, "true": 3, "false": 1, "1": 1}, nil, verdictBoolean, readsSelect, false},
+		{"applied boolean reading 0 as false", map[string]int{"": 1, probeValue: 1, "true": 1, "false": 4, "0": 4}, nil, verdictBoolean, readsWidget, false},
+		{"applied boolean reading 1 as true", map[string]int{"": 1, probeValue: 1, "true": 3, "1": 3}, nil, verdictBoolean, readsWidget, false},
+		{"applied boolean, its reading unsettled", map[string]int{"": 1, probeValue: 1, "true": 1, "false": 4, "0": 7}, nil, verdictBoolean, readsEither, false},
+		{"ignored", map[string]int{"": 1, probeValue: 1, "true": 1, "false": 1}, nil, verdictIgnored, readsNoBoolean, false},
+		{"applied boolean, its reading unanswered", map[string]int{"": 1, probeValue: 1, "true": 1, "false": 4, "0": -1}, nil, verdictUnknown, readsEither, false},
+		{"ignored, first row removed meanwhile", map[string]int{"": 1, probeValue: 1, "true": 2, "false": 2, "1": 2}, map[string]int{"": 2}, verdictUnknown, readsEither, false},
+		{"applied boolean, its true changed meanwhile", map[string]int{"": 1, probeValue: 1, "true": 3, "1": 1}, map[string]int{"true": 1}, verdictUnknown, readsEither, false},
+		{"NetBox's own, first row removed meanwhile", map[string]int{"": 1, probeValue: 1, "true": 2, "false": 2}, map[string]int{"": 2}, verdictUnknown, readsSelect, true},
+		{"no rows", map[string]int{}, nil, verdictOpen, readsNoBoolean, false},
+		{"a plugin's boolean, true unanswered", map[string]int{"": 1, probeValue: 1, "true": -1}, nil, verdictUnknown, readsEither, false},
+		{"NetBox's own boolean, read as NetBox's are, unasked", map[string]int{"": 1, probeValue: 1, "true": 1, "false": 4, "0": 4}, nil, verdictBoolean, readsSelect, true},
+		{"NetBox's own boolean, true unanswered", map[string]int{"": 1, probeValue: 1, "true": -1}, nil, verdictUnknown, readsSelect, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var reads struct {
+				sync.Mutex
+				n map[string]int // by the value of flag
+			}
+			reads.n = map[string]int{}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if !r.URL.Query().Has(startParam) {
 					t.Errorf("request %s isn't by cursor", r.URL.RawQuery)
 				}
+				flag := r.URL.Query().Get("flag")
+				id := tc.first[flag]
+				reads.Lock()
+				reads.n[flag]++
+				if v, ok := tc.then[flag]; ok && reads.n[flag] > 1 {
+					id = v
+				}
+				reads.Unlock()
+				if id == -1 {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
 				results := ""
-				if id := tc.first[r.URL.Query().Get("flag")]; id != 0 {
+				if id != 0 {
 					results = fmt.Sprintf(`{"id":%d}`, id)
 				}
 				_, _ = fmt.Fprintf(w, `{"next":null,"results":[%s]}`, results)
 			}))
 			t.Cleanup(srv.Close)
 			p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
-			if got := p.positiveVerdict(context.Background(), "dcim/devices", "flag"); got != tc.want {
-				t.Errorf("verdict = %d, want %d", got, tc.want)
+			objectType := "plugins/gear/widgets"
+			if tc.core {
+				objectType = "dcim/devices"
+			}
+			if got, reading := p.positiveVerdict(context.Background(), objectType, "flag"); got != tc.want || reading != tc.reading {
+				t.Errorf("verdict = %d reading %d, want %d reading %d", got, reading, tc.want, tc.reading)
 			}
 		})
+	}
+}
+
+// A plugin's boolean whose reading NetBox was too slow to give is kept briefly
+// (schemaRetryTTL), as a failed one is: unplaced, its filter takes 1 and 0,
+// which NetBox's own booleans drop, so it is asked again soon rather than
+// sent so for cacheTTL.
+func TestAskIgnored_ABooleanReadingOutOfTimeIsKeptBriefly(t *testing.T) {
+	first := map[string]int{"": 1, probeValue: 1, "true": 1, "false": 4, "0": 1}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flag := r.URL.Query().Get("flag")
+		if flag == "0" {
+			select {
+			case <-time.After(time.Second):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = fmt.Fprintf(w, `{"next":null,"results":[{"id":%d}]}`, first[flag])
+	}))
+	t.Cleanup(srv.Close)
+	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
+	p.requestTimeout = 300 * time.Millisecond
+	<-p.askIgnored(context.Background(), "plugins/gear/widgets", "flag", []string{"0"}).done
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.ignoredParams) != 1 {
+		t.Fatalf("kept %d answers, want 1", len(p.ignoredParams))
+	}
+	for _, v := range p.ignoredParams {
+		if v.reading != readsEither {
+			t.Errorf("reading = %d, want it open", v.reading)
+		}
+		if left := time.Until(v.until); left > schemaRetryTTL {
+			t.Errorf("kept for %v, want at most %v", left, schemaRetryTTL)
+		}
 	}
 }
 
@@ -977,7 +1073,7 @@ func TestPositiveVerdict_A400NamingAnotherParameter(t *testing.T) {
 			_, _ = w.Write([]byte(tc.body))
 		}))
 		p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
-		if got := p.positiveVerdict(context.Background(), "dcim/devices", "flag"); got != tc.want {
+		if got, _ := p.positiveVerdict(context.Background(), "dcim/devices", "flag"); got != tc.want {
 			t.Errorf("400 %s: verdict = %d, want %d", tc.body, got, tc.want)
 		}
 		srv.Close()
@@ -1352,6 +1448,133 @@ func TestQuery_AnObjectTypeWithSlashesIsCheckedAsWithout(t *testing.T) {
 		if n := c.probes.Load(); n != 0 {
 			t.Errorf("%s: NetBox was asked %d times, want none", objectType, n)
 		}
+	}
+}
+
+// A boolean filter drops a value it can't read, and the filter with it:
+// NetBox answers every row. Its own read true and false, True and False, and
+// 2 and 3 for them (Django's NullBooleanSelect), but not 1, 0 or a typo. Of
+// several values, or rows on one key, NetBox reads the last. A filter the
+// schema types boolean is judged unasked; NetBox is asked whether one it
+// doesn't list is boolean. A query is refused as a scope is.
+func TestCheck_RefusesAValueABooleanFilterCantRead(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		filters []provider.Filter
+		key     string
+		asked   bool
+	}{
+		{"boolean custom field, a typo", []provider.Filter{{Field: "cf_flag", Value: "treu"}}, "cf_flag", true},
+		{"boolean custom field, 1", []provider.Filter{{Field: "cf_flag", Value: "1"}}, "cf_flag", true},
+		{"boolean filter the schema doesn't list", []provider.Filter{{Field: "assigned", Value: "yes"}}, "assigned", true},
+		{"a value it can't read beside one it can", []provider.Filter{{Field: "assigned", Value: "true,treu"}}, "assigned", true},
+		{"true and false, of which NetBox reads the last", []provider.Filter{{Field: "cf_flag", Value: "true,false"}}, "cf_flag", true},
+		{"true and false in two rows", []provider.Filter{{Field: "assigned", Value: "true"}, {Field: "assigned", Value: "false"}}, "assigned", true},
+		{"boolean filter the schema doesn't list, 1", []provider.Filter{{Field: "assigned", Value: "1"}}, "assigned", true},
+		{"boolean the schema lists, a value no boolean reads", []provider.Filter{{Field: "status__empty", Value: "yes"}}, "status__empty", false},
+		{"boolean the schema lists, 0", []provider.Filter{{Field: "status__empty", Value: "0"}}, "status__empty", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, c := scopeFake{}.start(t)
+			_, err := p.ResolveScope(context.Background(), tc.filters, []string{"ip"}, 10)
+			if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindNotABoolean || u.Filter != tc.key || u.ObjectType != "ipam/ip-addresses" {
+				t.Fatalf("scope: err = %v, want %s refused as not a boolean", err, tc.key)
+			}
+			if asked := c.probes.Load() > 0; asked != tc.asked {
+				t.Errorf("NetBox asked %v, want %v", asked, tc.asked)
+			}
+			_, err = p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: tc.filters})
+			if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindNotABoolean || u.Filter != tc.key {
+				t.Errorf("query: err = %v, want %s refused as not a boolean", err, tc.key)
+			}
+			if n := c.listings.Load(); n != 0 {
+				t.Errorf("the listing ran %d times, want none", n)
+			}
+		})
+	}
+}
+
+// The refusal is of the value, not the filter: the same filter is sent with
+// a value NetBox reads, or several that mean the same, on the answers
+// already kept.
+func TestCheck_ABooleanRefusalIsOfTheValue(t *testing.T) {
+	p, c := scopeFake{}.start(t)
+	_, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "cf_flag", Value: "treu"}}, []string{"ip"}, 10)
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindNotABoolean {
+		t.Fatalf("err = %v, want cf_flag refused as not a boolean", err)
+	}
+	asked := c.probes.Load()
+	values := []string{"true", "True", "false", "False", "2", "3", "true,True,2"}
+	for _, v := range values {
+		if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "cf_flag", Value: v}}, []string{"ip"}, 10); err != nil {
+			t.Errorf("%s: err = %v, want the scope listed", v, err)
+		}
+	}
+	if n := c.probes.Load() - asked; n != 0 {
+		t.Errorf("NetBox was asked %d more times, want the kept answer", n)
+	}
+	if n := c.listings.Load(); n != int32(len(values)) {
+		t.Errorf("the listing ran %d times, want %d", n, len(values))
+	}
+}
+
+// A filter whose check couldn't finish once the probe answered every row is
+// ignored or boolean, and NetBox drops a value no boolean of its kind reads
+// either way: it is refused as a filter NetBox would ignore with that value,
+// not claimed boolean. One true or false is sent: the answers can't say.
+func TestCheck_AFilterNetBoxMayIgnoreIsRefusedAsSuch(t *testing.T) {
+	p, _ := scopeFake{failTrue: true}.start(t)
+	_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices",
+		Filters: []provider.Filter{{Field: "stauts", Value: "active"}}})
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindIgnoredValue || u.Filter != "stauts" {
+		t.Fatalf("err = %v, want stauts refused as ignored with that value", err)
+	}
+	if _, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices",
+		Filters: []provider.Filter{{Field: "stauts", Value: "false"}}}); err != nil {
+		t.Errorf("stauts=false: err = %v, want it sent", err)
+	}
+}
+
+// A plugin's own boolean may read as django-filter's REST framework one does
+// (BooleanWidget): 1 and 0 in any case, but not 2 or 3. NetBox is asked how
+// it reads, and it is judged so; one that reads as NetBox's own is judged as
+// they are. A custom field on a plugin's model is NetBox's.
+func TestCheck_APluginsBooleanIsJudgedAsItReads(t *testing.T) {
+	p, _ := scopeFake{}.start(t)
+	query := func(field, value string) error {
+		_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "plugins/gear/widgets",
+			Filters: []provider.Filter{{Field: field, Value: value}}})
+		return err
+	}
+	for _, v := range []string{"1", "0", "TRUE", "False", "1,true"} {
+		if err := query("reachable", v); err != nil {
+			t.Errorf("reachable=%s: err = %v, want it sent", v, err)
+		}
+	}
+	for _, tc := range []struct{ field, value string }{
+		{"reachable", "2"}, {"reachable", "treu"}, {"reachable", "1,0"}, {"assigned", "1"}, {"cf_flag", "0"},
+	} {
+		if u := provider.Classify(query(tc.field, tc.value)); u == nil || u.Kind != provider.ErrorKindNotABoolean || u.Filter != tc.field {
+			t.Errorf("%s=%s: err = %v, want it refused as not a boolean", tc.field, tc.value, u)
+		}
+	}
+}
+
+// On a filter the schema types boolean, on NetBox's own endpoint, values are
+// judged as NetBox's own booleans read them, without asking.
+func TestCheck_ABooleanTheSchemaListsIsJudgedUnasked(t *testing.T) {
+	p, c := scopeFake{}.start(t)
+	for _, v := range []string{"true", "False", "2"} {
+		if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "status__empty", Value: v}}, []string{"ip"}, 10); err != nil {
+			t.Errorf("status__empty=%s: err = %v, want the scope listed", v, err)
+		}
+	}
+	_, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "status__empty", Value: "1"}}, []string{"ip"}, 10)
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindNotABoolean {
+		t.Errorf("status__empty=1: err = %v, want it refused as not a boolean", err)
+	}
+	if n := c.probes.Load(); n != 0 {
+		t.Errorf("NetBox was asked %d times, want none", n)
 	}
 }
 

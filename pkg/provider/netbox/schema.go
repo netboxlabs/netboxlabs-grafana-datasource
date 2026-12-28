@@ -129,19 +129,20 @@ func parseFilterFields(schema []byte) (map[string][]provider.FilterField, error)
 }
 
 // parseFilterSchema is parseFilterFields plus, per object type, every query
-// parameter its list endpoint declares, exactly as named. The fields are what
-// the editor offers; the parameters are what NetBox answers to, which the
-// fields can't say: a lookup outside operatorOrder (tag__any) is dropped from
-// them, and so is an __empty that isn't a BooleanFilter. A filter checked
-// against the fields would refuse the first; checked against the parameters
-// it is judged as NetBox judges it (checkFilters).
-func parseFilterSchema(schema []byte) (map[string][]provider.FilterField, map[string]map[string]bool, error) {
+// parameter its list endpoint declares, exactly as named, with the type it
+// declares ("" for none openAPIParam can read). The fields are what the editor
+// offers; the parameters are what NetBox answers to, which the fields can't
+// say: a lookup outside operatorOrder (tag__any) is dropped from them, and so
+// is an __empty that isn't a BooleanFilter. A filter checked against the
+// fields would refuse the first; checked against the parameters it is judged
+// as NetBox judges it (checkFilters), a boolean one by its values too.
+func parseFilterSchema(schema []byte) (map[string][]provider.FilterField, map[string]map[string]string, error) {
 	var doc openAPIDoc
 	if err := json.Unmarshal(schema, &doc); err != nil {
 		return nil, nil, err
 	}
 	out := map[string][]provider.FilterField{}
-	declared := map[string]map[string]bool{}
+	declared := map[string]map[string]string{}
 	for path, item := range doc.Paths {
 		if item.Get == nil {
 			continue
@@ -270,7 +271,7 @@ func parseFilterSchema(schema []byte) (map[string][]provider.FilterField, map[st
 		}
 		sort.SliceStable(fields, func(i, j int) bool { return fields[i].Name < fields[j].Name })
 		out[objectType] = fields
-		declared[objectType] = present
+		declared[objectType] = paramType
 	}
 	return out, declared, nil
 }

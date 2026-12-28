@@ -60,6 +60,14 @@ const (
 	// the answer rows (Filter, ObjectType): with no filter beside it, as it
 	// narrows nothing, or one that skips rows or strips what is read.
 	ErrorKindNotAFilter ErrorKind = "not-a-filter"
+	// ErrorKindNotABoolean is a filter the upstream reads only as true or
+	// false given another value (Filter, ObjectType): NetBox drops a value its
+	// boolean filter can't read, and the filter with it, and answers every row.
+	ErrorKindNotABoolean ErrorKind = "not-a-boolean"
+	// ErrorKindIgnoredValue is a filter the upstream would ignore with the
+	// value given (Filter, ObjectType): one it doesn't have, or a boolean one
+	// that can't read the value, where its answers couldn't say which.
+	ErrorKindIgnoredValue ErrorKind = "ignored-value"
 	// ErrorKindUpstream is any other identified upstream refusal. Status carries
 	// the code; there is nothing more specific to say.
 	ErrorKindUpstream ErrorKind = "upstream"
@@ -150,13 +158,14 @@ type UpstreamError struct {
 	// Status is the upstream HTTP status when there was one, 0 otherwise.
 	Status int
 	// ObjectType is set for ErrorKindUnknownObjectType, the type the user asked
-	// for, and for ErrorKindUnknownFilter and ErrorKindNotAFilter, the type the
-	// filter is on. Providers
+	// for, and for ErrorKindUnknownFilter, ErrorKindNotAFilter,
+	// ErrorKindNotABoolean and ErrorKindIgnoredValue, the type the filter is
+	// on. Providers
 	// must bound it — it is free text from the query editor and lands in a
 	// toast.
 	ObjectType string
-	// Filter is set only for ErrorKindUnknownFilter and ErrorKindNotAFilter:
-	// the query parameter as it
+	// Filter is set only for ErrorKindUnknownFilter, ErrorKindNotAFilter,
+	// ErrorKindNotABoolean and ErrorKindIgnoredValue: the query parameter as it
 	// would have been sent (field, with __<operator> when there is one). It is
 	// free text from the query editor, so the plugin layer bounds it.
 	Filter string

@@ -78,6 +78,16 @@ var scopeBreakingParams = map[string]bool{
 //     the token may see and whatever lookups this NetBox version builds. It
 //     also takes in a parameter an upgrade added since the schema was read.
 //
+// A boolean filter is judged by its values too (takesOneBoolean): NetBox
+// drops a value it can't read, and the filter with it, and of several reads
+// the last, so a value it can't read, or values that don't mean the same, are
+// refused. It is one NetBox's answers show drops a value it can't read
+// (positiveVerdict), or one the schema types boolean. How it reads is
+// NetBox's own way for a custom field and on an endpoint NetBox serves
+// (ownReading); a plugin's own filter is asked (booleanVerdict) when its
+// values don't read as one either way. What is kept is how a filter reads;
+// its values are judged on each call, as they are sent (buildFilterValues).
+//
 // A row that sends nothing isn't judged. Filters are judged in order, and the
 // first NetBox ignores is refused.
 //
@@ -103,9 +113,11 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 		values  []string
 		flight  *filterFlight
 		refused bool
+		boolean bool // the schema types it boolean
 	}
 	var params []param
 	var named bool
+	sent := buildFilterValues(filters)
 	for _, f := range filters {
 		key, values, ok := filterParam(f)
 		if !ok || responseParam(key) {
@@ -145,8 +157,16 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 			}
 		}
 		for i, q := range params {
+			typ, isDeclared := declared[q.key]
 			switch {
-			case q.flight != nil || declared[q.key]:
+			case q.flight != nil:
+			case isDeclared && typ == "boolean":
+				params[i].boolean = true
+				vs := sent[q.key]
+				if ownReading(objectType, q.key) == readsEither && takesOneBoolean(readsSelect, vs) != takesOneBoolean(readsWidget, vs) {
+					params[i].flight = p.askIgnored(ctx, objectType, q.key, q.values)
+				}
+			case isDeclared:
 			case declared != nil && negatesResponseParam(q.key):
 				// The schema lists the endpoint, and it isn't declared.
 				params[i].refused = true
@@ -158,11 +178,94 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 		}
 	}
 	for _, q := range params {
-		if q.refused || (q.flight != nil && q.flight.wait(ctx, deadline)) {
+		if q.refused {
 			return &unknownFilterError{objectType: objectType, param: q.key}
+		}
+		reading, unsure := readsNoBoolean, false
+		if q.boolean {
+			reading = ownReading(objectType, q.key)
+		}
+		if q.flight != nil {
+			// A filter the schema declares is asked only how it reads.
+			a := q.flight.wait(ctx, deadline)
+			switch {
+			case a.ignored && !q.boolean:
+				return &unknownFilterError{objectType: objectType, param: q.key}
+			case a.reading != readsNoBoolean:
+				reading, unsure = a.reading, a.unsure && !q.boolean
+			}
+		}
+		if reading != readsNoBoolean && !takesOneBoolean(reading, sent[q.key]) {
+			// One whose answers ran out may be a filter NetBox doesn't have:
+			// NetBox ignores the value either way, but it isn't claimed boolean.
+			return &unknownFilterError{objectType: objectType, param: q.key, notABoolean: !unsure, ignoredValue: unsure}
 		}
 	}
 	return nil
+}
+
+// ownReading is how a boolean filter on objectType reads its value as far as
+// NetBox's code says: as its own do (readsSelect) for a custom field, which
+// NetBox builds whatever the model (CustomField.to_filter), and on an
+// endpoint NetBox serves; a plugin's own filter may read otherwise
+// (readsEither) until NetBox's answers place it (booleanVerdict).
+func ownReading(objectType, key string) booleanReading {
+	if strings.HasPrefix(key, cfPrefix) || !strings.HasPrefix(objectType, "plugins/") {
+		return readsSelect
+	}
+	return readsEither
+}
+
+// booleanReading is how a boolean filter reads its value.
+type booleanReading int
+
+const (
+	// readsNoBoolean is a filter that isn't boolean.
+	readsNoBoolean booleanReading = iota
+	// readsSelect is django-filter's BooleanFilter, as every NetBox filter is:
+	// Django's NullBooleanSelect (selectBooleans).
+	readsSelect
+	// readsWidget is django-filter's REST framework BooleanFilter, as a
+	// plugin's may be: BooleanWidget, which lowercases the value
+	// (widgetBooleans).
+	readsWidget
+	// readsEither is a boolean filter NetBox's answers couldn't place.
+	readsEither
+)
+
+// selectBooleans are the values readsSelect takes, and what each means;
+// widgetBooleans, readsWidget's, lowercased. A boolean filter reads any other,
+// 1 and 0 for readsSelect, 2 and 3 for readsWidget, as no value, and drops
+// the filter.
+var (
+	selectBooleans = map[string]bool{"true": true, "True": true, "2": true, "false": false, "False": false, "3": false}
+	widgetBooleans = map[string]bool{"true": true, "1": true, "false": false, "0": false}
+)
+
+// takesOneBoolean is whether a boolean filter reading as r takes values, as
+// sent, as one true or false: each one it reads, and all meaning the same, as
+// NetBox reads only the last. One NetBox's answers couldn't place
+// (readsEither) takes them if either reading does.
+func takesOneBoolean(r booleanReading, values []string) bool {
+	if r == readsEither {
+		return takesOneBoolean(readsSelect, values) || takesOneBoolean(readsWidget, values)
+	}
+	var first bool
+	for i, v := range values {
+		b, ok := selectBooleans[v]
+		if r == readsWidget {
+			b, ok = widgetBooleans[strings.ToLower(v)]
+		}
+		switch {
+		case !ok:
+			return false
+		case i == 0:
+			first = b
+		case b != first:
+			return false
+		}
+	}
+	return true
 }
 
 // askCustomFields puts checkFilters' questions about filters' custom fields
@@ -179,12 +282,12 @@ func (p *Provider) askCustomFields(ctx context.Context, objectType string, filte
 }
 
 // cachedSchemaParams is the query parameters objectType declares in the last
-// schema read on ctx's branch, and whether there is one and it hasn't
+// schema read on ctx's branch, with their types, and whether there is one and it hasn't
 // expired. An expired one is known for schemaStaleKeep past its expiry, as
 // long as runSchemaFetch keeps it beside another branch's read. Past that it
 // isn't, even while reads fail and nothing replaces it: an upgrade may have
 // dropped a parameter it lists, and the check asks NetBox instead.
-func (p *Provider) cachedSchemaParams(ctx context.Context, objectType string) (params map[string]bool, known, fresh bool) {
+func (p *Provider) cachedSchemaParams(ctx context.Context, objectType string) (params map[string]string, known, fresh bool) {
 	_, branch := p.client.pinBranch(ctx)
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -241,14 +344,15 @@ var negatedLookups = map[string]string{"n": "", "nic": "ic", "nie": "ie", "nisw"
 // runs apart from the caller, bounded by objectTypeFetchBudget, so it lands
 // in the cache even after the caller has stopped waiting (filterFlight.wait).
 //
-// Only an answer that NetBox ignores it refuses anything (verdict). Answers
-// are kept for cacheTTL per branch (a negation's per value too), so a rule
-// refused on every evaluation doesn't ask again each time. One NetBox can't
-// give, a request failing, is kept for schemaRetryTTL only, so it isn't asked
-// on every query but a filter it ignores isn't sent unchecked for long; one
-// it was too slow to give, for cacheTTL, so the requests that took too long
-// aren't sent again each minute. One the rows as they stand can't give isn't
-// kept: the next call asks again.
+// Only an answer that NetBox ignores it refuses anything (verdict), and how a
+// boolean filter reads, its values (takesOneBoolean). Answers are kept for
+// cacheTTL per branch (a negation's per value too), so a rule refused on
+// every evaluation doesn't ask again each time. One NetBox can't give, a
+// request failing, is kept for schemaRetryTTL only, so it isn't asked on
+// every query but a filter it ignores isn't sent unchecked for long; one it
+// was too slow to give, for cacheTTL, so the requests that took too long
+// aren't sent again each minute, bar a boolean's reading (booleanVerdict). One
+// the rows as they stand can't give isn't kept: the next call asks again.
 func (p *Provider) askIgnored(ctx context.Context, objectType, key string, values []string) *filterFlight {
 	return p.ignoredFlight(ctx, objectType, key, values, true)
 }
@@ -270,7 +374,7 @@ func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, va
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if v, ok := p.ignoredParams[cacheKey]; ok && time.Now().Before(v.until) {
-		f := &filterFlight{done: make(chan struct{}), ignored: v.ignored}
+		f := &filterFlight{done: make(chan struct{}), answer: v.filterAnswer}
 		close(f.done)
 		return f
 	}
@@ -286,11 +390,13 @@ func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, va
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.objectTypeFetchBudget())
 		defer cancel()
 		var v verdict
+		reading := readsNoBoolean
 		if negated {
 			v = p.negationVerdict(fctx, objectType, key, positive, values)
 		} else {
-			v = p.positiveVerdict(fctx, objectType, key)
+			v, reading = p.positiveVerdict(fctx, objectType, key)
 		}
+		a := filterAnswer{ignored: v == verdictIgnored, reading: reading, unsure: v == verdictUnknown && reading != readsNoBoolean}
 		p.mu.Lock()
 		delete(p.filterFlights, cacheKey)
 		if v != verdictOpen {
@@ -298,14 +404,17 @@ func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, va
 				p.ignoredParams = map[string]ignoredParam{}
 			}
 			dropExpired(p.ignoredParams, time.Now(), func(v ignoredParam) time.Time { return v.until })
+			// A boolean whose reading NetBox didn't give, too slow or not,
+			// is kept briefly: unplaced, it takes 1 and 0, which NetBox's own
+			// booleans drop.
 			ttl := cacheTTL
-			if v == verdictUnknown && fctx.Err() == nil {
+			if v == verdictUnknown && (fctx.Err() == nil || reading == readsEither) {
 				ttl = schemaRetryTTL
 			}
-			p.ignoredParams[cacheKey] = ignoredParam{ignored: v == verdictIgnored, until: time.Now().Add(ttl)}
+			p.ignoredParams[cacheKey] = ignoredParam{filterAnswer: a, until: time.Now().Add(ttl)}
 		}
 		p.mu.Unlock()
-		f.ignored = v == verdictIgnored
+		f.answer = a
 		close(f.done)
 	}()
 	return f
@@ -324,41 +433,53 @@ const (
 	verdictUnknown
 	// verdictApplied is NetBox applying the parameter.
 	verdictApplied
+	// verdictBoolean is NetBox applying it as a boolean filter, which drops a
+	// value it can't read (booleanReading).
+	verdictBoolean
 	// verdictIgnored is NetBox ignoring it.
 	verdictIgnored
 )
 
-// filterFlight is one askIgnored question; ignored is set before done closes.
+// filterFlight is one askIgnored question; answer is set before done closes.
 type filterFlight struct {
-	done    chan struct{}
-	ignored bool
+	done   chan struct{}
+	answer filterAnswer
 }
 
-// wait is whether NetBox ignores the parameter, as f answers by deadline.
-// An answer that hasn't landed by then, or by the time ctx ends, is taken as
-// applied: the filter is sent unchecked, and f carries on to fill the cache.
-func (f *filterFlight) wait(ctx context.Context, deadline time.Time) bool {
+// filterAnswer is what NetBox's answers say of one parameter (askIgnored).
+type filterAnswer struct {
+	ignored bool           // NetBox ignores it
+	reading booleanReading // how it reads as a boolean filter, if it may be one
+	// unsure is a reading taken for want of answers (verdictUnknown): NetBox
+	// may ignore the filter instead.
+	unsure bool
+}
+
+// wait is f's answer by deadline. One that hasn't landed by then, or by the
+// time ctx ends, is taken as applied and not boolean: the filter is sent
+// unchecked, and f carries on to fill the cache.
+func (f *filterFlight) wait(ctx context.Context, deadline time.Time) filterAnswer {
 	t := time.NewTimer(time.Until(deadline))
 	defer t.Stop()
 	select {
 	case <-f.done:
-		return f.ignored
+		return f.answer
 	case <-t.C:
 	case <-ctx.Done():
 	}
 	select {
 	case <-f.done:
-		return f.ignored
+		return f.answer
 	default:
 		log.DefaultLogger.Debug("netbox: a filter check is still waiting on NetBox; sending the filter unchecked")
-		return false
+		return filterAnswer{}
 	}
 }
 
 // ignoredParam is askIgnored's kept answer about one parameter.
 type ignoredParam struct {
-	ignored bool
-	until   time.Time
+	filterAnswer
+	until time.Time
 }
 
 // positiveVerdict is what NetBox's answers say of key, a parameter that isn't
@@ -372,39 +493,90 @@ type ignoredParam struct {
 //
 // A boolean filter drops a value it can't read and answers every row too, so
 // true and false are sent next. Either answering another first row, or none,
-// is NetBox applying it, as no row is both. Both answering the first of every
-// row is NetBox ignoring it, unless that row turned from true to false between
-// the two: true is read again, and answers another row then. A first row
-// removed meanwhile reads as applied, and the filter is sent.
-func (p *Provider) positiveVerdict(ctx context.Context, objectType, key string) verdict {
+// is NetBox applying it as a boolean filter (verdictBoolean), as no row is
+// both: one that drops a value it can't read, so its values are judged on
+// each call (checkFilters), as it reads them (booleanVerdict). Both answering
+// the first of every row is NetBox ignoring it, unless that row turned from
+// true to false between the two: true is read again, and answers another row
+// then. A first row removed meanwhile leaves the reading as NetBox's code
+// says (booleanVerdict).
+func (p *Provider) positiveVerdict(ctx context.Context, objectType, key string) (verdict, booleanReading) {
 	id, invalid, ok := p.firstRow(ctx, objectType, url.Values{key: {probeValue}}, key)
 	switch {
 	case !ok:
-		return verdictUnknown
+		return verdictUnknown, readsNoBoolean
 	case invalid:
-		return verdictApplied
+		return verdictApplied, readsNoBoolean
 	case id == "":
-		return p.rowsExist(ctx, objectType)
+		return p.rowsExist(ctx, objectType), readsNoBoolean
 	}
 	first, _, ok := p.firstRow(ctx, objectType, url.Values{}, "")
 	switch {
 	case !ok:
-		return verdictUnknown
+		return verdictUnknown, readsNoBoolean
 	case first == "":
-		return verdictOpen
+		return verdictOpen, readsNoBoolean
 	case id != first:
-		return verdictApplied
+		return verdictApplied, readsNoBoolean
 	}
+	// The probe answered every row: the filter is ignored, or boolean, and
+	// either way NetBox drops a value no boolean of its kind reads.
 	for _, v := range []string{"true", "false", "true"} {
 		id, invalid, ok := p.firstRow(ctx, objectType, url.Values{key: {v}}, key)
 		switch {
 		case !ok:
-			return verdictUnknown
-		case invalid || id != first:
-			return verdictApplied
+			return verdictUnknown, ownReading(objectType, key)
+		case invalid:
+			return verdictApplied, readsNoBoolean
+		case id != first:
+			return p.booleanVerdict(ctx, objectType, key, v == "true", id, first)
 		}
 	}
-	return verdictIgnored
+	return verdictIgnored, readsNoBoolean
+}
+
+// booleanVerdict is what NetBox's answers say of key, a filter whose answer
+// to true (or false) has id for its first row, not first, every row's: a
+// boolean filter, and how it reads its value. NetBox's own drop 1 and 0
+// (readsSelect) and answer every row; a plugin's REST framework one reads 1
+// as true and 0 as false (readsWidget). For a plugin's own filter
+// (ownReading), one request, 1 for true or 0 for false, tells them apart, and
+// true (or false) is read again after it; an answer to it that is neither
+// leaves the reading open (readsEither).
+//
+// Every row's first is read again last. An answer changed meanwhile, or one
+// not given, says nothing of how it reads: the filter is ignored or boolean,
+// as the probe answered every row, and either way NetBox drops a value no
+// boolean of its kind reads, so it reads as ownReading says, kept briefly
+// (verdictUnknown). An ignored filter would have answered a new first row to
+// true, false and 1 alike.
+func (p *Provider) booleanVerdict(ctx context.Context, objectType, key string, asTrue bool, id, first string) (verdict, booleanReading) {
+	own := ownReading(objectType, key)
+	reading := own
+	if own == readsEither {
+		v, digit := "false", "0"
+		if asTrue {
+			v, digit = "true", "1"
+		}
+		got, invalid, ok := p.firstRow(ctx, objectType, url.Values{key: {digit}}, key)
+		if !ok {
+			return verdictUnknown, own
+		}
+		again, _, ok := p.firstRow(ctx, objectType, url.Values{key: {v}}, key)
+		switch {
+		case !ok || again != id:
+			return verdictUnknown, own
+		case invalid:
+		case got == id:
+			reading = readsWidget
+		case got == first:
+			reading = readsSelect
+		}
+	}
+	if again, _, ok := p.firstRow(ctx, objectType, url.Values{}, ""); !ok || again != first {
+		return verdictUnknown, own
+	}
+	return verdictBoolean, reading
 }
 
 // firstRow is the id of the first row q matches on objectType's list
@@ -623,16 +795,25 @@ func positiveParam(key string) (positive string, negated bool) {
 }
 
 // unknownFilterError is a filter NetBox ignores on the object type, refused
-// before it was sent (checkFilters), or, notAFilter, a parameter that shapes
-// the answer given as a scope's filter (checkScopeFilters).
+// before it was sent (checkFilters); or, notAFilter, a parameter that shapes
+// the answer given as a scope's filter (checkScopeFilters); or, notABoolean,
+// a boolean filter given values NetBox wouldn't read as one true or false
+// (takesOneBoolean); or, ignoredValue, one of those that may instead be a
+// filter NetBox doesn't have, its answers having run out. The values aren't
+// kept: they are the user's data, and Error reaches the log.
 type unknownFilterError struct {
-	objectType, param string
-	notAFilter        bool
+	objectType, param                     string
+	notAFilter, notABoolean, ignoredValue bool
 }
 
 func (e *unknownFilterError) Error() string {
-	if e.notAFilter {
+	switch {
+	case e.notAFilter:
 		return fmt.Sprintf("netbox: %q isn't a filter on %s", e.param, e.objectType)
+	case e.notABoolean:
+		return fmt.Sprintf("netbox: %s reads %q as a single true or false; NetBox ignores another value, or all but the last of several", e.objectType, e.param)
+	case e.ignoredValue:
+		return fmt.Sprintf("netbox: %s ignores %q with this value: it has no such filter, or one that reads only a single true or false", e.objectType, e.param)
 	}
 	return fmt.Sprintf("netbox: %s has no filter %q; NetBox ignores it", e.objectType, e.param)
 }
@@ -640,8 +821,13 @@ func (e *unknownFilterError) Error() string {
 // Classification reports it as the query's: it can't be answered as written.
 func (e *unknownFilterError) Classification() *provider.UpstreamError {
 	kind := provider.ErrorKindUnknownFilter
-	if e.notAFilter {
+	switch {
+	case e.notAFilter:
 		kind = provider.ErrorKindNotAFilter
+	case e.notABoolean:
+		kind = provider.ErrorKindNotABoolean
+	case e.ignoredValue:
+		kind = provider.ErrorKindIgnoredValue
 	}
 	return &provider.UpstreamError{Kind: kind, Filter: logSafe(e.param), ObjectType: e.objectType}
 }

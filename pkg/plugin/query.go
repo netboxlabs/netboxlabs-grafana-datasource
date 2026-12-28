@@ -928,6 +928,12 @@ func queryErrorMessage(err error, viaProxy bool) string {
 		case provider.ErrorKindUnknownFilter:
 			return fmt.Sprintf("NetBox has no filter %q on %s. It would ignore it and return the rows the filter was meant to leave out. Check the field name and operator.",
 				boundDetail(u.Filter), boundDetail(u.ObjectType))
+		case provider.ErrorKindNotABoolean:
+			return fmt.Sprintf("NetBox reads %q on %s as a single true or false. It would ignore any other value, and all but the last of several, so the query wouldn't return the rows it asks for. Set it to true or to false; for a variable's All, give the variable a Custom all value of $__all, which drops the filter.",
+				boundDetail(u.Filter), boundDetail(u.ObjectType))
+		case provider.ErrorKindIgnoredValue:
+			return fmt.Sprintf("NetBox would ignore %q on %s with this value: it has no such filter, or reads it only as a single true or false. It would return the rows the filter was meant to leave out. Check the field name and the value.",
+				boundDetail(u.Filter), boundDetail(u.ObjectType))
 		case provider.ErrorKindNotAFilter:
 			return fmt.Sprintf("%q isn't a filter on %s: it pages or shapes NetBox's answer instead of choosing addresses, and here it would cost the scope some. Remove it from the scope's filters.",
 				boundDetail(u.Filter), boundDetail(u.ObjectType))
@@ -1054,7 +1060,8 @@ func queryErrorStatus(err error) backend.Status {
 		case u.Kind == provider.ErrorKindAnnotation && u.AnnotationReason == provider.AnnotationReasonObjectTypesUnreadable:
 			return backend.StatusInternal
 		case u.Kind == provider.ErrorKindUnknownObjectType, u.Kind == provider.ErrorKindAnnotation, u.Kind == provider.ErrorKindIDFilterIgnored,
-			u.Kind == provider.ErrorKindTooManyIDs, u.Kind == provider.ErrorKindUnknownFilter, u.Kind == provider.ErrorKindNotAFilter:
+			u.Kind == provider.ErrorKindTooManyIDs, u.Kind == provider.ErrorKindUnknownFilter, u.Kind == provider.ErrorKindNotAFilter,
+			u.Kind == provider.ErrorKindNotABoolean, u.Kind == provider.ErrorKindIgnoredValue:
 			return backend.StatusBadRequest
 		}
 	}

@@ -15,6 +15,11 @@ import {
 import { NetBoxVariableSupport } from './variables';
 import { AnnotationQueryEditor } from './components/AnnotationQueryEditor';
 
+// The backend's message for a NetBox 404 (queryErrorMessage, pkg/plugin), which
+// the branch variable reads as "branching isn't installed". Matched whole:
+// other messages echo the user's filter names, which may hold "404".
+const NOT_FOUND_MESSAGE = 'This object type was not found in NetBox (HTTP 404).';
+
 /**
  * Builds the NetBoxQuery sent for an annotation query from the annotation's target.
  * Exported standalone (rather than kept as a constructor closure) so it can be unit-tested
@@ -238,13 +243,14 @@ export class DataSource extends DataSourceWithBackend<NetBoxQuery, NetBoxDataSou
     } catch (err) {
       // Degrade the branch variable to a "main"-only list ONLY when branching
       // isn't installed (the branches endpoint 404s, surfaced by the backend as
-      // a "not found" message). Any other failure (auth, 5xx, network) is
-      // rethrown so the outage/misconfig surfaces instead of being hidden behind
-      // main. If the message can't be matched, we rethrow — the safe default.
+      // NOT_FOUND_MESSAGE). Any other failure (auth, 5xx, network, a refused
+      // filter) is rethrown so the outage/misconfig surfaces instead of being
+      // hidden behind main. If the message can't be matched, we rethrow — the
+      // safe default.
       const detail = String(
         (err as { data?: { error?: string }; message?: string })?.data?.error ?? (err as Error)?.message ?? ''
       );
-      if (isBranches && /not found|404/i.test(detail)) {
+      if (isBranches && detail === NOT_FOUND_MESSAGE) {
         return out;
       }
       throw err;

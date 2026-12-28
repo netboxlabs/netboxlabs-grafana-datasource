@@ -62,6 +62,16 @@ func TestQueryErrorMessage(t *testing.T) {
 	}
 }
 
+// The branch variable falls back to "main" on this message alone, matched whole
+// (metricFindQuery in src/datasource.ts): other messages echo the user's filter
+// names, which may hold "404". Change the two together.
+func TestQueryErrorMessage_NotFoundIsWhatTheBranchVariableMatches(t *testing.T) {
+	const want = "This object type was not found in NetBox (HTTP 404)."
+	if got := queryErrorMessage(&netbox.APIError{Status: 404, Body: "x"}, false); got != want {
+		t.Fatalf("message %q, but the branch variable matches %q", got, want)
+	}
+}
+
 // An object type is free text too, and not always ASCII: its cut must not split
 // a character either.
 func TestQueryErrorMessage_LongNonASCIIObjectTypeCutOnACharacter(t *testing.T) {

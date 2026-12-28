@@ -129,6 +129,28 @@ describe('metricFindQuery', () => {
     ).rejects.toBeDefined();
   });
 
+  // The refusal names the filter as the user wrote it, so only the backend's
+  // whole message for a missing endpoint means branching isn't installed.
+  it('surfaces a refused filter on the branch variable whose name holds "404"', async () => {
+    const ds = makeDS();
+    (ds as any).runResourceQuery = jest.fn().mockRejectedValue({
+      status: 400,
+      data: {
+        error:
+          'NetBox has no filter "status404" on plugins/branching/branches. It would ignore it and return the rows the filter was meant to leave out. Check the field name and operator.',
+      },
+    });
+    await expect(
+      ds.metricFindQuery({
+        refId: 'v',
+        objectType: 'plugins/branching/branches',
+        valueField: 'schema_id',
+        textField: 'name',
+        filters: [{ field: 'status404', operator: '', value: 'x' }],
+      })
+    ).rejects.toBeDefined();
+  });
+
   it('does not prepend "main" for non-branch variables', async () => {
     const ds = makeDS();
     (ds as any).runResourceQuery = jest.fn().mockResolvedValue({ columns: ['name'], rows: [{ name: 'leaf1' }] });

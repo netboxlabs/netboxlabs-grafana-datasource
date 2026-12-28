@@ -1,8 +1,11 @@
 package plugin
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -597,8 +600,14 @@ func buildCountFrame(objectType string, n int) *data.Frame {
 // evaluates: every column except valueField becomes a plain string label
 // column, plus exactly one numeric column named "value" (each row is one
 // alert instance). valueField == "" emits a constant 1 per row — "this row
-// matched the filters"; otherwise the named column supplies the number
-// (unparseable values become 0).
+// matched the filters"; otherwise the named column supplies the number.
+//
+// A row with no value is left out, so it raises no instance: it has nothing to
+// compare, and evaluating it as 0 fired a rule testing for zero, or for anything
+// under a threshold, on every row nobody had filled in. A frame that leaves rows
+// out says how many in an info notice, for the editor and a dashboard; alert
+// evaluation reads no notices. A value that isn't a number is an error: the rule
+// is pointed at the wrong field.
 //
 // The frame is tagged numeric-long (the dataplane "SQL table" contract: string
 // fields are labels, numeric fields are values). Without this type tag Grafana's
@@ -607,54 +616,103 @@ func buildCountFrame(objectType string, n int) *data.Frame {
 // type ...". The tag lets Grafana convert it to numeric-multi — one series per
 // row, keyed by the string columns — so a Threshold expression yields one alert
 // instance per row with those columns as labels.
-func buildAlertFrame(objectType string, res *provider.Result, valueField string) *data.Frame {
+func buildAlertFrame(objectType string, res *provider.Result, valueField string) (*data.Frame, error) {
 	frame := data.NewFrame(frameName(objectType))
 	frame.Meta = &data.FrameMeta{
 		Type:        data.FrameTypeNumericLong,
 		TypeVersion: data.FrameTypeVersion{0, 1},
 	}
 
+	rows := res.Rows
+	nums := make([]float64, 0, len(rows))
+	if valueField == "" {
+		for range rows {
+			nums = append(nums, 1)
+		}
+	} else {
+		rows = make([]map[string]interface{}, 0, len(res.Rows))
+		notANumber := 0
+		for _, r := range res.Rows {
+			v, ok, err := alertValue(r[valueField])
+			if err != nil {
+				notANumber++
+				continue
+			}
+			if ok {
+				rows = append(rows, r)
+				nums = append(nums, v)
+			}
+		}
+		if notANumber > 0 {
+			return nil, fmt.Errorf("value field %q isn't a number on %s of %s rows — pick a numeric field, or leave Value field empty to alert on every matching row",
+				valueField, thousands(notANumber), thousands(len(res.Rows)))
+		}
+	}
+
 	for _, col := range res.Columns {
 		if col == valueField {
 			continue
 		}
-		vals := make([]string, len(res.Rows))
-		for i, r := range res.Rows {
+		vals := make([]string, len(rows))
+		for i, r := range rows {
 			vals[i] = toString(r[col])
 		}
 		frame.Fields = append(frame.Fields, data.NewField(col, nil, vals))
 	}
-
-	nums := make([]float64, len(res.Rows))
-	for i, r := range res.Rows {
-		if valueField == "" {
-			nums[i] = 1
-			continue
-		}
-		nums[i] = toFloat(r[valueField])
-	}
 	frame.Fields = append(frame.Fields, data.NewField("value", nil, nums))
-	return frame
+
+	if left := len(res.Rows) - len(rows); left > 0 {
+		frame.Meta.Notices = append(frame.Meta.Notices, data.Notice{
+			Severity: data.NoticeSeverityInfo,
+			Text: fmt.Sprintf("Left out %s of %s rows, which have no %s.",
+				thousands(left), thousands(len(res.Rows)), valueField),
+		})
+	}
+	return frame, nil
 }
 
-// toFloat coerces a JSON-native value to a float64, returning 0 when the
-// value is missing, unparseable, or of an unsupported type.
-func toFloat(v interface{}) float64 {
+// errNotANumber is a value that is there but can't be read as one.
+var errNotANumber = errors.New("not a number")
+
+// alertValue reads one row's value for an alert instance. ok is false when the
+// row has none: null, absent, or blank text. A boolean is 1 or 0. Text must
+// parse as a finite number, as NetBox's decimals do ("12.50"); anything else,
+// an object or "n/a", is errNotANumber.
+func alertValue(v interface{}) (float64, bool, error) {
 	switch x := v.(type) {
+	case nil:
+		return 0, false, nil
 	case float64:
-		return x
+		return x, true, nil
+	case float32:
+		return float64(x), true, nil
+	case int:
+		return float64(x), true, nil
+	case int64:
+		return float64(x), true, nil
+	case json.Number:
+		return finite(x.String())
 	case bool:
 		if x {
-			return 1
+			return 1, true, nil
 		}
-		return 0
+		return 0, true, nil
 	case string:
-		n, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
-		if err != nil {
-			return 0
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return 0, false, nil
 		}
-		return n
+		return finite(s)
 	default:
-		return 0
+		return 0, false, errNotANumber
 	}
+}
+
+// finite parses s as a number an alert can compare: not NaN, not infinite.
+func finite(s string) (float64, bool, error) {
+	n, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+		return 0, false, errNotANumber
+	}
+	return n, true, nil
 }

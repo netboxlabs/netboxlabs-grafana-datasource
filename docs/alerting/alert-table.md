@@ -30,8 +30,11 @@ produces exactly that shape.
 
 For numeric conditions, set **Value field**: e.g. object type **Prefixes**,
 fields `prefix`, `site`, `tenant`, `utilization`, Value field `utilization`,
-threshold `IS ABOVE 80`, one instance per hot prefix. Unparseable values
-evaluate as 0.
+threshold `IS ABOVE 80`, one instance per hot prefix. A row with no value
+is left out, and the preview says how many were: its instance resolves as a
+row that stops matching does, and a result with every row left out is one
+where nothing matched. A value that isn't a number fails the query, naming
+the field and how many rows hold one.
 
 Tips:
 - **Mind the Limit ceiling.** Unlike count-only alerting, which reads the

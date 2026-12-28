@@ -94,3 +94,16 @@ func TestQueryData_AlertTable_RefusesAValueThatIsntANumber(t *testing.T) {
 		t.Errorf("error = %q, want it to name the value field", r.Error)
 	}
 }
+
+// A panel whose object type is slashes alone has nothing selected, as an
+// empty one: it answers empty, without asking the provider.
+func TestQueryData_SlashesAloneAreNothingSelected(t *testing.T) {
+	fp := &fakeProvider{}
+	r := queryOne(t, fp, `{"queryType":"objects","objectType":"/"}`)
+	if r.Error != nil || len(r.Frames) != 0 {
+		t.Errorf("error %v, %d frames; want an empty response", r.Error, len(r.Frames))
+	}
+	if fp.querySpec.ObjectType != "" {
+		t.Errorf("the provider was asked for %q", fp.querySpec.ObjectType)
+	}
+}

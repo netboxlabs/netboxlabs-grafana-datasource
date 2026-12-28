@@ -90,7 +90,13 @@ func (s *idServer) start(t *testing.T, opts ...Option) *Provider {
 		_, _ = fmt.Fprintf(w, `{"count":%d,"next":%s,"previous":null,"results":[%s]}`, len(ids), next, strings.Join(rows, ","))
 	}))
 	t.Cleanup(srv.Close)
-	return New(srv.URL, "token", &http.Client{Timeout: 5 * time.Second}, opts...)
+	// The filters these tests send, which NetBox declares: the listing above
+	// ignores all but id, so the filter check would refuse them (checkFilters).
+	p := New(srv.URL, "token", &http.Client{Timeout: 5 * time.Second}, opts...)
+	for _, objectType := range []string{"dcim/devices", "plugins/things"} {
+		declareFilters(p, objectType, "id", "id__n", "status", "name")
+	}
+	return p
 }
 
 func (s *idServer) requests() []url.Values {

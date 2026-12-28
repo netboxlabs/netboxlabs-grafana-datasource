@@ -63,6 +63,16 @@ func TestQueryErrorMessage(t *testing.T) {
 	}
 }
 
+// The branch variable falls back to "main" on this message alone, matched whole
+// (metricFindQuery in src/datasource.ts): other messages echo the user's filter
+// names, which may hold "404". Change the two together.
+func TestQueryErrorMessage_NotFoundIsWhatTheBranchVariableMatches(t *testing.T) {
+	const want = "This object type was not found in NetBox (HTTP 404)."
+	if got := queryErrorMessage(&netbox.APIError{Status: 404, Body: "x"}, false); got != want {
+		t.Fatalf("message %q, but the branch variable matches %q", got, want)
+	}
+}
+
 // An object type is free text too, and not always ASCII: its cut must not split
 // a character either.
 func TestQueryErrorMessage_LongNonASCIIObjectTypeCutOnACharacter(t *testing.T) {
@@ -481,6 +491,69 @@ func TestQueryError_TooManyIDs(t *testing.T) {
 	}
 	if got := queryErrorStatus(err); got != backend.StatusBadRequest {
 		t.Errorf("status = %v, want bad request", got)
+	}
+}
+
+// A parameter that pages or shapes NetBox's answer, given as a scope's filter
+// where it would cost the scope addresses, is refused as not a filter: there
+// is no typo to look for, it has to go.
+func TestQueryError_NotAFilter(t *testing.T) {
+	err := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindNotAFilter, Filter: "ordering", ObjectType: "ipam/ip-addresses"}}
+	want := `"ordering" isn't a filter on ipam/ip-addresses: it pages or shapes NetBox's answer instead of choosing addresses, and here it would cost the scope some. Remove it from the scope's filters.`
+	if got := queryErrorMessage(err, false); got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if got := queryErrorStatus(err); got != backend.StatusBadRequest {
+		t.Errorf("status = %v, want bad request", got)
+	}
+}
+
+// A boolean filter given a value NetBox can't read, or several, is refused
+// before the listing: NetBox would drop the value and the filter with it, or
+// read only the last. The message says what it reads, and how a variable's
+// All, which sends both or a token of its own, drops the filter instead; the
+// values themselves aren't echoed.
+func TestQueryError_NotABoolean(t *testing.T) {
+	err := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindNotABoolean, Filter: "cf_flag", ObjectType: "ipam/ip-addresses"}}
+	want := `NetBox reads "cf_flag" on ipam/ip-addresses as a single true or false. It would ignore any other value, and all but the last of several, so the query wouldn't return the rows it asks for. Set it to true or to false; for a variable's All, give the variable a Custom all value of $__all, which drops the filter.`
+	if got := queryErrorMessage(err, false); got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if got := queryErrorStatus(err); got != backend.StatusBadRequest {
+		t.Errorf("status = %v, want bad request", got)
+	}
+}
+
+// A filter NetBox would ignore with the value given, as one it doesn't have
+// or a boolean that can't read it, where its answers couldn't say which, is
+// refused without claiming either: the reader checks both.
+func TestQueryError_IgnoredValue(t *testing.T) {
+	err := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindIgnoredValue, Filter: "stauts", ObjectType: "dcim/devices"}}
+	want := `NetBox would ignore "stauts" on dcim/devices with this value: it has no such filter, or reads it only as a single true or false. It would return the rows the filter was meant to leave out. Check the field name and the value.`
+	if got := queryErrorMessage(err, false); got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if got := queryErrorStatus(err); got != backend.StatusBadRequest {
+		t.Errorf("status = %v, want bad request", got)
+	}
+}
+
+// A filter NetBox doesn't list is refused before the listing: NetBox would
+// ignore it and the query would widen. The message names the
+// parameter as it would be sent, bounded like every echoed string, and the
+// query is the reader's to fix, so it is a 400.
+func TestQueryError_UnknownFilter(t *testing.T) {
+	err := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindUnknownFilter, Filter: "tenant__empty", ObjectType: "ipam/ip-addresses"}}
+	want := `NetBox has no filter "tenant__empty" on ipam/ip-addresses. It would ignore it and return the rows the filter was meant to leave out. Check the field name and operator.`
+	if got := queryErrorMessage(err, false); got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if got := queryErrorStatus(err); got != backend.StatusBadRequest {
+		t.Errorf("status = %v, want bad request", got)
+	}
+	long := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindUnknownFilter, Filter: strings.Repeat("x", 1000), ObjectType: "ipam/ip-addresses"}}
+	if got := queryErrorMessage(long, false); strings.Contains(got, strings.Repeat("x", maxUpstreamDetail+1)) {
+		t.Errorf("an unbounded filter name reached the message: %d bytes", len(got))
 	}
 }
 

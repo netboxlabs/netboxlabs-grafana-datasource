@@ -2,11 +2,11 @@ package plugin
 
 import (
 	"encoding/json"
-	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
 
 	"github.com/netboxlabs/netboxlabs-grafana-datasource/pkg/provider"
@@ -157,7 +157,7 @@ func (d *Datasource) handleQuery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if req.ObjectType == "" {
+	if strings.Trim(req.ObjectType, "/") == "" {
 		writeError(w, http.StatusBadRequest, errMsg("objectType is required"))
 		return
 	}
@@ -200,14 +200,15 @@ func writeErrorKind(w http.ResponseWriter, status int, err error, kind string) {
 }
 
 // writeProviderError logs the raw provider error (sanitized) and writes the
-// user-facing mapped message, so raw NetBox API errors aren't surfaced.
-// writeProviderError renders a provider failure for the resource routes, which
-// variable queries and the query editor's preview both use.
+// user-facing mapped message, so raw NetBox API errors aren't surfaced. The
+// resource routes, which variable queries and the query editor's preview both
+// use, render a provider failure with it.
 //
-// The status comes from the same classification the data path uses. It was
-// hardcoded to 502, which told a caller their own input was a gateway failure —
-// so an unsupported filter or a mistyped object type read as "the upstream is
-// broken, try again" on the one path where the user can actually fix it.
+// The status comes from the same classification the data path uses
+// (queryErrorStatus): a request that could never work as written, such as a
+// filter NetBox would ignore, is a 400, as QueryData reports it; anything
+// upstream is a 502. It was hardcoded to 502, which told a caller their own
+// input was a gateway failure, on the one path where the user can fix it.
 func (d *Datasource) writeProviderError(w http.ResponseWriter, err error) {
 	log.DefaultLogger.Warn("netbox resource error", "detail", sanitizeLog(err.Error()))
 	status := http.StatusBadGateway

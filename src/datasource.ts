@@ -15,6 +15,11 @@ import {
 import { NetBoxVariableSupport } from './variables';
 import { AnnotationQueryEditor } from './components/AnnotationQueryEditor';
 
+// The backend's message for a NetBox 404 (queryErrorMessage, pkg/plugin), which
+// the branch variable reads as "branching isn't installed". Matched whole:
+// other messages echo the user's filter names, which may hold "404".
+const NOT_FOUND_MESSAGE = 'This object type was not found in NetBox (HTTP 404).';
+
 /**
  * Builds the NetBoxQuery sent for an annotation query from the annotation's target.
  * Exported standalone (rather than kept as a constructor closure) so it can be unit-tested
@@ -250,20 +255,22 @@ export class DataSource extends DataSourceWithBackend<NetBoxQuery, NetBoxDataSou
       );
     } catch (err) {
       // Degrade the branch variable to a "main"-only list ONLY when the branches
-      // endpoint isn't there. Any other failure (auth, 5xx, network) is rethrown
-      // so the outage/misconfig surfaces instead of being hidden behind main.
+      // endpoint isn't there. Any other failure (auth, 5xx, network, a refused
+      // filter) is rethrown so the outage/misconfig surfaces instead of being
+      // hidden behind main.
       //
-      // The backend now sends its classification alongside the message, which is
+      // The backend sends its classification alongside the message, which is
       // what this reads first. Matching the prose was a contract nobody
       // declared: the same condition reads "not found" from NetBox and "Replica
       // cache has no object type ..." from the cache, so the fallback stopped
       // working the moment a second provider existed — a dashboard with a branch
-      // variable threw on refresh instead of degrading. The regex stays as a
-      // fallback for a backend that sends no kind.
+      // variable threw on refresh instead of degrading. For a backend that sends
+      // no kind, only its whole not-found message counts (NOT_FOUND_MESSAGE): a
+      // refused filter names the filter as written, which may hold "404".
       const data = (err as { data?: { error?: string; kind?: string } })?.data;
       const kind = data?.kind ?? '';
       const detail = String(data?.error ?? (err as Error)?.message ?? '');
-      const missing = kind === 'not-found' || kind === 'unknown-object-type' || /not found|404/i.test(detail);
+      const missing = kind === 'not-found' || kind === 'unknown-object-type' || detail === NOT_FOUND_MESSAGE;
       if (isBranches && missing) {
         return out;
       }

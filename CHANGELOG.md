@@ -10,6 +10,14 @@
   notice, and alert tables carry theirs too.
 - **The query editor reads the datasource's settings on Grafana 12.3 to 13.0.**
   Those versions don't pass them on, so fast paging left Sort by unlocked.
+- **A query refuses a filter NetBox doesn't know.** NetBox ignores one and
+  returns every row, so a misspelled filter widened a panel, a variable, a count
+  alert, a topology or an IP-enrichment scope to the whole table. The query now
+  fails, naming the filter. So does a true-or-false filter given a value NetBox
+  would drop, such as `1`, or both values: _is empty_ beside _has any value_ on
+  one field, or a variable's All unless its Custom all value is `$__all`. A
+  scope also refuses a paging or shaping parameter that would cost it
+  addresses, such as `offset` or `fields`.
 - **IP enrichment's prefix fallback asks about the host.** A masked or
   IPv4-mapped input no longer misses the prefixes that hold the address.
 - **An alert table that matches nothing evaluates empty, in both modes.** It

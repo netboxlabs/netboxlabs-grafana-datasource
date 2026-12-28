@@ -2,6 +2,7 @@ package netbox
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -411,7 +412,8 @@ var negatedLookups = map[string]string{"n": "", "nic": "ic", "nie": "ie", "nisw"
 // unchecked for long; one it was too slow to give, for cacheTTL, so the
 // requests that took too long aren't sent again each minute, bar a boolean's
 // reading (booleanVerdict). One the rows as they stand can't give isn't kept:
-// the next call asks again.
+// the next call asks again. At most maxKeptAnswers are kept, under a key of
+// one length (ignoredKey).
 func (p *Provider) askIgnored(ctx context.Context, objectType, key string, values []string) *filterFlight {
 	return p.ignoredFlight(ctx, objectType, key, values, true)
 }
@@ -426,10 +428,11 @@ func (p *Provider) keptIgnored(ctx context.Context, objectType, key string, valu
 func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, values []string, ask bool) *filterFlight {
 	ctx, branch := p.client.pinBranch(ctx)
 	positive, negated := positiveParam(key)
-	cacheKey := branch + "\x00" + objectType + "\x00" + key
+	var kept []string // the values the answer is kept by: a negation's
 	if negated {
-		cacheKey += "\x00" + strings.Join(values, "\x00")
+		kept = values
 	}
+	cacheKey := ignoredKey(branch, objectType, key, kept)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if v, ok := p.ignoredParams[cacheKey]; ok && time.Now().Before(v.until) {
@@ -463,6 +466,9 @@ func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, va
 				p.ignoredParams = map[string]ignoredParam{}
 			}
 			dropExpired(p.ignoredParams, time.Now(), func(v ignoredParam) time.Time { return v.until })
+			if _, ok := p.ignoredParams[cacheKey]; !ok && len(p.ignoredParams) >= maxKeptAnswers {
+				dropKeptAnswer(p.ignoredParams)
+			}
 			// A boolean whose reading NetBox didn't give, too slow or not,
 			// is kept briefly: unplaced, it takes 1 and 0, which NetBox's own
 			// booleans drop.
@@ -477,6 +483,59 @@ func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, va
 		close(f.done)
 	}()
 	return f
+}
+
+// maxKeptAnswers is the most answers askIgnored keeps at once. Each is a
+// filter a query named, so a user chooses how many there are; past it, one
+// makes room (dropKeptAnswer), and is asked again when next named, as one
+// that expired is. Past it with as many answers that refuse something, as
+// only a flood of filters NetBox ignores gives, those make room too, and an
+// answer that refuses nothing is kept until the next.
+const maxKeptAnswers = 4096
+
+// dropKeptAnswer deletes the kept answer in m that is least missed (missedLess).
+// Callers hold p.mu.
+func dropKeptAnswer(m map[string]ignoredParam) {
+	var drop string
+	var least ignoredParam
+	found := false
+	for k, v := range m {
+		if !found || missedLess(v, least) {
+			drop, least, found = k, v, true
+		}
+	}
+	if found {
+		delete(m, drop)
+	}
+}
+
+// missedLess reports whether a kept answer a is missed less than b: one that
+// refuses nothing before one that refuses something (filterAnswer.refuses),
+// as a call that can't ask (keptIgnored) sends a filter it has no answer for
+// unchecked, and then the one expiring sooner.
+func missedLess(a, b ignoredParam) bool {
+	if a.refuses() != b.refuses() {
+		return !a.refuses()
+	}
+	return a.until.Before(b.until)
+}
+
+// ignoredKey is the key askIgnored keeps key's answer by, with values (a
+// negation's): a digest, so a long name or value list a query sends isn't
+// kept whole, of each part with its length, so lists that join alike stay
+// apart. A nil values (a positive form) is kept apart from an empty one.
+func ignoredKey(branch, objectType, key string, values []string) string {
+	h := sha256.New()
+	for _, s := range []string{branch, objectType, key} {
+		_, _ = fmt.Fprintf(h, "%d:%s", len(s), s)
+	}
+	if values != nil {
+		_, _ = fmt.Fprintf(h, "%d", len(values))
+		for _, s := range values {
+			_, _ = fmt.Fprintf(h, ",%d:%s", len(s), s)
+		}
+	}
+	return string(h.Sum(nil))
 }
 
 // verdict is what NetBox's answers say of a parameter.
@@ -513,6 +572,10 @@ type filterAnswer struct {
 	// may ignore the filter instead.
 	unsure bool
 }
+
+// refuses reports whether a may refuse a filter: NetBox ignores it, or reads
+// it as a boolean, which refuses a value NetBox drops (takesOneBoolean).
+func (a filterAnswer) refuses() bool { return a.ignored || a.reading != readsNoBoolean }
 
 // wait is f's answer by deadline. One that hasn't landed by then, or by the
 // time ctx ends, is taken as applied and not boolean: the filter is sent

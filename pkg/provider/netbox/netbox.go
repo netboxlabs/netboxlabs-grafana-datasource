@@ -120,7 +120,8 @@ type Provider struct {
 	// stops holding off the filter check (schemaRetryTTL).
 	schemaFailedUntil map[string]time.Time
 	// ignoredParams is askIgnored's kept answers, by branch, object type
-	// and parameter.
+	// and parameter, and a negation's values (ignoredKey); at most
+	// maxKeptAnswers of them.
 	ignoredParams map[string]ignoredParam
 	// filterFlights is the askIgnored question in progress for each of those,
 	// so queries asking together wait for one set of requests.

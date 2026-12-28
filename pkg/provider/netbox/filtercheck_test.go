@@ -1940,3 +1940,91 @@ func TestQuery_AFilterTheKeptSchemaLacksIsAskedBeforeANestedColumnWaits(t *testi
 		t.Errorf("the listing ran %d times, want once, for the first query", n)
 	}
 }
+
+// An answer is kept by a key of one length, whatever the filter's name and a
+// negation's values, which a query chooses, and the key tells apart value
+// lists that join to the same text.
+func TestIgnoredKey_IsBoundedAndTellsValueListsApart(t *testing.T) {
+	long := strings.Repeat("x", 64<<10)
+	short := ignoredKey("main", "dcim/devices", "name__n", []string{"a"})
+	for _, k := range []string{
+		ignoredKey("main", "dcim/devices", long, nil),
+		ignoredKey("main", "dcim/devices", "name__n", []string{long, long}),
+	} {
+		if len(k) != len(short) {
+			t.Errorf("a key of %d bytes, want %d as for a short one", len(k), len(short))
+		}
+	}
+	for _, pair := range [][2][]string{
+		{{"a\x00b"}, {"a", "b"}},
+		{{"a", ""}, {"a"}},
+		{{""}, nil},
+	} {
+		if ignoredKey("main", "dcim/devices", "name__n", pair[0]) == ignoredKey("main", "dcim/devices", "name__n", pair[1]) {
+			t.Errorf("values %q and %q share a key", pair[0], pair[1])
+		}
+	}
+	if ignoredKey("main\x00dcim", "devices", "name", nil) == ignoredKey("main", "dcim\x00devices", "name", nil) {
+		t.Error("two branches and object types that join alike share a key")
+	}
+	if ignoredKey("main", "dcim/devices", "name__n", []string{"a"}) != short {
+		t.Error("the same question has two keys")
+	}
+}
+
+// Past maxKeptAnswers, a kept answer makes room for a new one: the kept
+// answers are filters a query chose, and bounded. One that refuses nothing,
+// NetBox applying the filter and reading it as no boolean, goes before one
+// that refuses something, which, dropped, a call that can't ask would send
+// unchecked (keptIgnored); among them, the one expiring soonest.
+func TestAskIgnored_KeptAnswersAreCapped(t *testing.T) {
+	ignored := filterAnswer{ignored: true}
+	for _, tc := range []struct {
+		name            string
+		soonest, others filterAnswer
+		dropped         string // "applied": one more, refusing nothing and expiring later than soonest
+	}{
+		{"the soonest to expire, all ignored", ignored, ignored, "soonest"},
+		{"an applied one before an ignored one expiring sooner", ignored, ignored, "applied"},
+		{"an applied one before a boolean reading expiring sooner", filterAnswer{reading: readsSelect}, ignored, "applied"},
+		{"the soonest to expire, all applied", filterAnswer{}, filterAnswer{}, "soonest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := scopeFake{}.start(t)
+			now := time.Now()
+			p.mu.Lock()
+			p.ignoredParams = map[string]ignoredParam{"soonest": {filterAnswer: tc.soonest, until: now.Add(time.Minute)}}
+			if tc.dropped == "applied" {
+				p.ignoredParams["applied"] = ignoredParam{until: now.Add(4 * time.Minute)}
+			}
+			for i := len(p.ignoredParams); i < maxKeptAnswers; i++ {
+				p.ignoredParams[fmt.Sprint(i)] = ignoredParam{filterAnswer: tc.others, until: now.Add(cacheTTL)}
+			}
+			p.mu.Unlock()
+
+			<-p.askIgnored(context.Background(), "dcim/devices", "tennant", nil).done
+
+			p.mu.Lock()
+			n := len(p.ignoredParams)
+			_, dropped := p.ignoredParams[tc.dropped]
+			_, soonest := p.ignoredParams["soonest"]
+			p.mu.Unlock()
+			if n != maxKeptAnswers {
+				t.Errorf("kept %d answers, want %d", n, maxKeptAnswers)
+			}
+			if dropped {
+				t.Errorf("%s is still kept", tc.dropped)
+			}
+			if tc.dropped != "soonest" && !soonest {
+				t.Error("the answer expiring soonest, refusing something, was dropped before the applied one")
+			}
+			f := p.keptIgnored(context.Background(), "dcim/devices", "tennant", nil)
+			if f == nil {
+				t.Fatal("the new answer isn't kept")
+			}
+			if a := f.wait(context.Background(), time.Now()); !a.ignored {
+				t.Errorf("kept answer = %+v, want tennant ignored", a)
+			}
+		})
+	}
+}

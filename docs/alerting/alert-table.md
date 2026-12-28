@@ -24,14 +24,26 @@ produces exactly that shape.
    keep-firing (see
    ["Pending period and flap damping"](../ALERTING.md#pending-period-and-flap-damping)).
    One firing instance per offline device, labeled
-   `name=…, site=…, role=…, tenant=…`.
+   `name=…, site=…, role=…, tenant=…`. Set **Alert state if no data** to
+   **Normal** (`noDataState: OK`), with **Keep firing for** of an interval or
+   two. With no device offline the query returns no rows, and Grafana applies
+   the No Data setting to every instance at once, not the missing-series
+   hold: Normal resolves them on that evaluation, after keep-firing, so
+   clearing the last offline device during an edit doesn't resolve and page
+   again. The default, No Data, fires a `DatasourceNoData` alert instead, and
+   **Keep Last State** keeps the instances firing for as long as nothing
+   matches.
 6. Annotations can template the labels, e.g. summary:
    `Device {{ $labels.name }} ({{ $labels.role }}) at {{ $labels.site }} is offline.`
 
 For numeric conditions, set **Value field**: e.g. object type **Prefixes**,
 fields `prefix`, `site`, `tenant`, `utilization`, Value field `utilization`,
-threshold `IS ABOVE 80`, one instance per hot prefix. Unparseable values
-evaluate as 0.
+threshold `IS ABOVE 80`, one instance per hot prefix. A row with no value
+is left out, and the preview says how many were: its instance resolves as a
+row that stops matching does, and a result with every row left out is one
+where nothing matched, which the No Data setting in step 5 decides. A value
+that isn't a number fails the query, naming the field and how many rows hold
+one.
 
 Tips:
 - **Mind the Limit ceiling.** Unlike count-only alerting, which reads the

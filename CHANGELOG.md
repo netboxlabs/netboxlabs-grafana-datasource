@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Alert tables leave out a row with no value.** It evaluated as 0, so a rule
+  testing for zero or a low threshold fired on every row nobody filled in. A
+  value that isn't a number now fails the query and names the field.
+- **Panels show every notice.** Grafana's panel header keeps one notice per
+  severity, so a second note hid the first. Notes of one severity now share a
+  notice, and alert tables carry theirs too.
+- **The query editor reads the datasource's settings on Grafana 12.3 to 13.0.**
+  Those versions don't pass them on, so fast paging left Sort by unlocked.
 - **A query refuses a filter NetBox doesn't know.** NetBox ignores one and
   returns every row, so a misspelled filter widened a panel, a variable, a count
   alert, a topology or an IP-enrichment scope to the whole table. The query now

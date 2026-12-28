@@ -114,7 +114,9 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 	response := backend.NewQueryDataResponse()
 	c := requestConsumer(req)
 	for _, q := range req.Queries {
-		response.Responses[q.RefID] = d.query(ctx, q, c)
+		r := d.query(ctx, q, c)
+		foldNotices(r.Frames)
+		response.Responses[q.RefID] = r
 	}
 	return response, nil
 }
@@ -170,7 +172,7 @@ func (c consumer) voice() refusalVoice {
 		truncated:  "it would alert on an incomplete result",
 		degraded:   "it would alert on data that is missing for a reason the numbers cannot show",
 		links:      "it would alert on a device that may have a working path it cannot see",
-		unmeasured: "would evaluate as zero rather than as the values they hold",
+		unmeasured: "would reach the rule without the values they hold",
 	}
 }
 

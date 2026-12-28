@@ -18,6 +18,9 @@
   one field, or a variable's All unless its Custom all value is `$__all`. A
   scope also refuses a paging or shaping parameter that would cost it
   addresses, such as `offset` or `fields`.
+- **A value NetBox refuses, or a branch it doesn't know, is the query's
+  fault.** Such a query (an id of `abc`, say) failed with status 500, as if the
+  datasource had broken; it is now a 400, with the same message.
 - **IP enrichment's prefix fallback asks about the host.** A masked or
   IPv4-mapped input no longer misses the prefixes that hold the address.
 - **An alert table that matches nothing evaluates empty, in both modes.** It

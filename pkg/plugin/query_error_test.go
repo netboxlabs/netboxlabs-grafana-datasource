@@ -557,6 +557,27 @@ func TestQueryError_UnknownFilter(t *testing.T) {
 	}
 }
 
+// A filter value NetBox refuses (an id of "abc") and a branch it doesn't
+// know are the query's to change, as the plugin's own refusals are: each keeps
+// its message, and is a 400, not a failure of the datasource.
+func TestQueryError_NetBoxRefusalsAreBadRequests(t *testing.T) {
+	for _, tc := range []struct {
+		kind provider.ErrorKind
+		want string
+	}{
+		{provider.ErrorKindBadRequest, "NetBox rejected this query (HTTP 400). Check the filters and try again."},
+		{provider.ErrorKindInvalidBranch, "NetBox didn't recognize that branch. Check the branch name or schema id against the branch list."},
+	} {
+		err := classifiedErr{provider.UpstreamError{Kind: tc.kind, Status: 400}}
+		if got := queryErrorMessage(err, false); got != tc.want {
+			t.Errorf("%s: message = %q, want %q", tc.kind, got, tc.want)
+		}
+		if got := queryErrorStatus(err); got != backend.StatusBadRequest {
+			t.Errorf("%s: status = %v, want bad request", tc.kind, got)
+		}
+	}
+}
+
 // A long id list read in batches on an object type whose endpoint ignored the
 // id filter is the query's to change, not an outage: its own message, a 400.
 // It doesn't suggest fewer ids: a shorter list is read unbatched, unchecked,

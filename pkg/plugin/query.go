@@ -1255,8 +1255,8 @@ func queryErrorStatus(err error) backend.Status {
 	// A bad request belongs with the settled facts about what was asked for:
 	// whether it came from the upstream answering 400 or from a filter this
 	// backend cannot express, the query is what has to change, and no retry
-	// will help. So does a capability the backend lacks, or an object type the
-	// replica doesn't carry.
+	// will help. So does a capability the backend lacks, an object type the
+	// replica doesn't carry, or a branch NetBox doesn't know.
 	if u := provider.Classify(err); u != nil {
 		switch {
 		case u.Kind == provider.ErrorKindAnnotation && u.AnnotationReason == provider.AnnotationReasonObjectTypesUnreadable:
@@ -1266,7 +1266,7 @@ func queryErrorStatus(err error) backend.Status {
 			u.Kind == provider.ErrorKindNotReplicated, u.Kind == provider.ErrorKindIDFilterIgnored,
 			u.Kind == provider.ErrorKindTooManyIDs, u.Kind == provider.ErrorKindUnknownFilter,
 			u.Kind == provider.ErrorKindNotAFilter, u.Kind == provider.ErrorKindNotABoolean,
-			u.Kind == provider.ErrorKindIgnoredValue:
+			u.Kind == provider.ErrorKindIgnoredValue, u.Kind == provider.ErrorKindInvalidBranch:
 			return backend.StatusBadRequest
 		}
 	}

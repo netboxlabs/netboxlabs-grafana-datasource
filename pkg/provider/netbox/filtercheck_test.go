@@ -207,6 +207,7 @@ type scopeFake struct {
 	refetchStatus             int           // other than 0, refuses a schema read after the first
 	cursor                    bool          // the provider pages its listings by cursor
 	oldNetBox                 bool          // NetBox before 4.6: start is ignored, and every answer counted
+	flip                      bool          // the first row's boolean turns from true to false once NetBox has answered true
 }
 
 // scopeFakeCounts is what a scopeFake counts: listings, schema reads, the
@@ -233,6 +234,7 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 		return s
 	}
 	var c scopeFakeCounts
+	var flipped atomic.Bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/schema/", func(w http.ResponseWriter, _ *http.Request) {
 		time.Sleep(f.schemaDelay)
@@ -260,6 +262,14 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 			}
 			filtered = true
 			r, o, code := f.filters[k].rows(vs[0])
+			if f.flip && f.filters[k] == booleanFilter {
+				switch {
+				case vs[0] == "true" && flipped.Swap(true):
+					r &^= 1
+				case vs[0] == "false" && flipped.Load():
+					r |= 1
+				}
+			}
 			if code != http.StatusOK {
 				return 0, false, true, code, k
 			}
@@ -337,6 +347,12 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 		n := c.probes.Add(1)
 		if s := status(f.probeStatus); s != http.StatusOK {
 			w.WriteHeader(s)
+			return
+		}
+		if q.Has("ordering") && q.Has(startParam) && !f.oldNetBox {
+			// NetBox 4.6 and later orders a cursor's pages by primary key only.
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`["Ordering cannot be specified in conjunction with cursor-based pagination."]`))
 			return
 		}
 		rows, others, filtered, code, blamed := match(q)
@@ -612,8 +628,8 @@ func TestResolveScope_KeepsNetBoxsAnswer(t *testing.T) {
 			t.Fatalf("err = %v, want an unknown-filter refusal", err)
 		}
 	}
-	if n := c.probes.Load(); n != 4 {
-		t.Errorf("NetBox was asked %d times, want 4: three values and the count of every row, once", n)
+	if n := c.probes.Load(); n != 5 {
+		t.Errorf("NetBox was asked %d times, want 5: four reads of the filter and one of every row, once", n)
 	}
 	before := c.probes.Load()
 	for range 2 {
@@ -676,8 +692,8 @@ func TestQuery_SlowSchemaSendsNamedFiltersUnchecked(t *testing.T) {
 	if u := provider.Classify(err); u == nil || u.Filter != "cf_owner_reff" {
 		t.Fatalf("err = %v, want cf_owner_reff refused", err)
 	}
-	if n := c.probes.Load(); n != 4 {
-		t.Errorf("NetBox was asked %d times, want 4: about cf_owner_reff alone", n)
+	if n := c.probes.Load(); n != 5 {
+		t.Errorf("NetBox was asked %d times, want 5: about cf_owner_reff alone", n)
 	}
 	p.namesWaitOverride = 10 * time.Second
 	_, err = p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices",
@@ -702,8 +718,8 @@ func TestQuery_AsksOnceForQueriesTogether(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if n := c.probes.Load(); n != 4 {
-		t.Errorf("NetBox was asked %d times, want 4: three values and the count of every row, once", n)
+	if n := c.probes.Load(); n != 5 {
+		t.Errorf("NetBox was asked %d times, want 5: four reads of the filter and one of every row, once", n)
 	}
 }
 
@@ -725,8 +741,8 @@ func TestQuery_SlowNetBoxDoesntHoldTheQuery(t *testing.T) {
 	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUnknownFilter {
 		t.Fatalf("err = %v, want the first query's question to refuse it", err)
 	}
-	if n := c.probes.Load(); n != 4 {
-		t.Errorf("NetBox was asked %d times, want 4: the first query's question, once", n)
+	if n := c.probes.Load(); n != 5 {
+		t.Errorf("NetBox was asked %d times, want 5: the first query's question, once", n)
 	}
 }
 
@@ -1239,5 +1255,113 @@ func TestQuery_SendsAResponseParamUnjudged(t *testing.T) {
 	}
 	if sent, _ := c.sent.Load().(url.Values); sent.Get("exclude") != "config_context" {
 		t.Errorf("listing sent %v, want exclude=config_context", sent)
+	}
+}
+
+// A query's schema reads and its filter check wait one namesWait together:
+// after a column spelt like a nested one has waited it out on a cold schema,
+// the check doesn't wait again on a slow answer about a custom field. The
+// field is sent unchecked, as past any wait.
+func TestQuery_TheCheckWaitsWithinTheQuerysSchemaBudget(t *testing.T) {
+	p, _ := scopeFake{schemaDelay: 2 * time.Second, probeDelay: 2 * time.Second}.start(t)
+	p.namesWaitOverride = 500 * time.Millisecond
+	began := time.Now()
+	_, err := p.Query(context.Background(), provider.QuerySpec{
+		ObjectType: "dcim/devices", Fields: []string{"name", "tenant__name"},
+		Filters: []provider.Filter{{Field: "cf_owner_ref", Value: "acme"}},
+	})
+	if err != nil {
+		t.Fatalf("err = %v, want the listing to run", err)
+	}
+	if took := time.Since(began); took > 800*time.Millisecond {
+		t.Errorf("the query took %v, want one namesWait for the schema and the check together", took)
+	}
+}
+
+// A schema expired past schemaStaleKeep no longer says what the endpoint
+// declares, even while it can't be read again: a parameter it listed that
+// NetBox has since stopped applying is asked about, and refused.
+func TestQuery_ASchemaExpiredLongAgoIsntTrusted(t *testing.T) {
+	p, _ := scopeFake{schemaStatus: http.StatusInternalServerError}.start(t)
+	declareFilters(p, "dcim/devices", "tennant")
+	p.mu.Lock()
+	e := p.schemaByBranch[""]
+	e.expiry = time.Now().Add(-schemaStaleKeep - time.Minute)
+	p.schemaByBranch[""] = e
+	p.mu.Unlock()
+	// The first query finds the schema unreadable, the second judges while
+	// that failure is kept.
+	for i := range 2 {
+		_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices",
+			Filters: []provider.Filter{{Field: "tennant", Value: "acme"}}})
+		if u := provider.Classify(err); u == nil || u.Filter != "tennant" {
+			t.Fatalf("query %d: err = %v, want tennant refused", i+1, err)
+		}
+	}
+}
+
+// A schema read that runs out of its own time has failed, though the query
+// could still wait: its filters are asked about, as after any failed read,
+// rather than sent unchecked as while a read is still going.
+func TestQuery_ASchemaReadOutOfItsOwnTimeHasFailed(t *testing.T) {
+	p, _ := scopeFake{schemaDelay: time.Second}.start(t)
+	p.requestTimeout = 200 * time.Millisecond
+	_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices",
+		Filters: []provider.Filter{{Field: "tennant", Value: "acme"}}})
+	if u := provider.Classify(err); u == nil || u.Filter != "tennant" {
+		t.Fatalf("err = %v, want tennant refused", err)
+	}
+}
+
+// A negation of a parameter that pages or shapes the answer (ordering__n) is
+// one NetBox doesn't build: it ignores it and answers every row. It is
+// refused without asking. NetBox 4.6 and later refuses its positive form
+// beside the cursor the check reads by, which would leave it unjudged.
+func TestCheck_RefusesANegatedResponseParam(t *testing.T) {
+	for _, old := range []bool{false, true} {
+		p, c := scopeFake{oldNetBox: old}.start(t)
+		filters := []provider.Filter{{Field: "ordering", Operator: "n", Value: "address"}}
+		_, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10)
+		if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUnknownFilter || u.Filter != "ordering__n" {
+			t.Errorf("NetBox before 4.6 %v, scope: err = %v, want ordering__n refused", old, err)
+		}
+		_, err = p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Filters: filters})
+		if u := provider.Classify(err); u == nil || u.Filter != "ordering__n" {
+			t.Errorf("NetBox before 4.6 %v, query: err = %v, want ordering__n refused", old, err)
+		}
+		if n := c.listings.Load(); n != 0 {
+			t.Errorf("NetBox before 4.6 %v: the listing ran %d times, want none", old, n)
+		}
+	}
+}
+
+// Without a schema listing the endpoint, a negation of a response parameter
+// isn't refused unasked: a model may have a filter of that name (Query yields
+// fields to one). It is asked about as any other, and NetBox 4.6 and later
+// can't say, so it is sent.
+func TestCheck_ANegatedResponseParamWithoutASchemaIsAsked(t *testing.T) {
+	p, c := scopeFake{schemaStatus: http.StatusInternalServerError}.start(t)
+	filters := []provider.Filter{{Field: "ordering", Operator: "n", Value: "address"}}
+	if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); err != nil {
+		t.Fatalf("err = %v, want ordering__n sent", err)
+	}
+	if n := c.probes.Load(); n == 0 {
+		t.Error("NetBox wasn't asked")
+	}
+}
+
+// A row whose boolean turns between NetBox's answers to true and to false is
+// the first row of both, as a filter NetBox ignores answers. true is read
+// again before a refusal, and the row no longer matches it: the filter is
+// sent.
+func TestPositiveVerdict_ARowTurnedBetweenReads(t *testing.T) {
+	p, c := scopeFake{flip: true}.start(t)
+	_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices",
+		Filters: []provider.Filter{{Field: "cf_flag", Value: "true"}}})
+	if err != nil {
+		t.Fatalf("err = %v, want cf_flag sent", err)
+	}
+	if n := c.listings.Load(); n != 1 {
+		t.Errorf("the listing ran %d times, want once", n)
 	}
 }

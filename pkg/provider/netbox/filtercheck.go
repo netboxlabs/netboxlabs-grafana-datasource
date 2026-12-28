@@ -82,8 +82,9 @@ var scopeBreakingParams = map[string]bool{
 // first NetBox ignores is refused.
 //
 // The check waits at most namesWait, the schema read and NetBox's answers
-// together: a cold, slow or failing NetBox must not hold a query, nor fail a
-// rule that may be right. Every question is put at once, a cf_ one before
+// together, and in a call with a schema budget no longer than it has left
+// (checkWait): a cold, slow or failing NetBox must not hold a query, nor fail
+// a rule that may be right. Every question is put at once, a cf_ one before
 // the schema is waited on, and each runs apart from the call (askIgnored): one
 // not answered in time is sent unchecked, and its answer is kept for the next
 // call. A schema read before still says what the endpoint declares once it
@@ -95,11 +96,12 @@ var scopeBreakingParams = map[string]bool{
 // endpoint, leaves every filter to be asked about, and one that failed holds
 // off its own reading for schemaRetryTTL (schemaFailedRecently).
 func (p *Provider) checkFilters(ctx context.Context, objectType string, filters []provider.Filter) error {
-	deadline := time.Now().Add(p.namesWait())
+	deadline := time.Now().Add(p.checkWait(ctx))
 	type param struct {
-		key    string
-		values []string
-		flight *filterFlight
+		key     string
+		values  []string
+		flight  *filterFlight
+		refused bool
 	}
 	var params []param
 	var named bool
@@ -134,13 +136,19 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 			switch {
 			case err == nil:
 				declared, known = entry.params[objectType], true
-			case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
+			case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && !p.schemaFailedRecently(ctx):
+				// Still being read when the wait ended. One that ran out of its
+				// own time has failed, and is kept as failed: its filters are
+				// asked about, as after any failure.
 				slow = true
 			}
 		}
 		for i, q := range params {
 			switch {
 			case q.flight != nil || declared[q.key]:
+			case declared != nil && negatesResponseParam(q.key):
+				// The schema lists the endpoint, and it isn't declared.
+				params[i].refused = true
 			case slow && !known:
 				params[i].flight = p.keptIgnored(ctx, objectType, q.key, q.values)
 			default:
@@ -149,7 +157,7 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 		}
 	}
 	for _, q := range params {
-		if q.flight != nil && q.flight.wait(ctx, deadline) {
+		if q.refused || (q.flight != nil && q.flight.wait(ctx, deadline)) {
 			return &unknownFilterError{objectType: objectType, param: q.key}
 		}
 	}
@@ -158,18 +166,49 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 
 // cachedSchemaParams is the query parameters objectType declares in the last
 // schema read on ctx's branch, and whether there is one and it hasn't
-// expired. An expired schema stays until a read replaces it (runSchemaFetch).
+// expired. An expired one is known for schemaStaleKeep past its expiry, as
+// long as runSchemaFetch keeps it beside another branch's read. Past that it
+// isn't, even while reads fail and nothing replaces it: an upgrade may have
+// dropped a parameter it lists, and the check asks NetBox instead.
 func (p *Provider) cachedSchemaParams(ctx context.Context, objectType string) (params map[string]bool, known, fresh bool) {
 	_, branch := p.client.pinBranch(ctx)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	e, known := p.schemaByBranch[branch]
-	return e.params[objectType], known, known && time.Now().Before(e.expiry)
+	e, ok := p.schemaByBranch[branch]
+	now := time.Now()
+	if !ok || !now.Before(e.expiry.Add(schemaStaleKeep)) {
+		return nil, false, false
+	}
+	return e.params[objectType], true, now.Before(e.expiry)
+}
+
+// checkWait is how long checkFilters may wait: namesWait, or less in a call
+// whose schema budget (withSchemaBudget) has less left. A Query's nested
+// columns and its filter check then wait one namesWait together, as the
+// schema reads they make do.
+func (p *Provider) checkWait(ctx context.Context) time.Duration {
+	wait := p.namesWait()
+	if b, _ := ctx.Value(schemaBudgetKey{}).(*schemaBudget); b != nil {
+		b.mu.Lock()
+		wait = max(min(wait, b.left), 0)
+		b.mu.Unlock()
+	}
+	return wait
 }
 
 // responseParam reports whether key pages or shapes NetBox's response rather
 // than filtering it (nonFilterParams, startParam).
 func responseParam(key string) bool { return nonFilterParams[key] || key == startParam }
+
+// negatesResponseParam reports whether key is a negated lookup on a response
+// parameter (ordering__n). Unless a model has a filter of that name, which
+// the schema would declare, NetBox ignores one, and it can't be asked as a
+// negation is: NetBox 4.6 and later refuses ordering, and offset, beside the
+// cursor firstRow reads by, so the answer would stay open.
+func negatesResponseParam(key string) bool {
+	positive, negated := positiveParam(key)
+	return negated && responseParam(positive)
+}
 
 // probeValue is a filter value no NetBox row holds (positiveVerdict).
 const probeValue = "gfds-probe-7c1e9a"
@@ -320,8 +359,9 @@ type ignoredParam struct {
 // A boolean filter drops a value it can't read and answers every row too, so
 // true and false are sent next. Either answering another first row, or none,
 // is NetBox applying it, as no row is both. Both answering the first of every
-// row is NetBox ignoring it. A first row removed meanwhile reads as applied,
-// and the filter is sent.
+// row is NetBox ignoring it, unless that row turned from true to false between
+// the two: true is read again, and answers another row then. A first row
+// removed meanwhile reads as applied, and the filter is sent.
 func (p *Provider) positiveVerdict(ctx context.Context, objectType, key string) verdict {
 	id, invalid, ok := p.firstRow(ctx, objectType, url.Values{key: {probeValue}}, key)
 	switch {
@@ -341,7 +381,7 @@ func (p *Provider) positiveVerdict(ctx context.Context, objectType, key string) 
 	case id != first:
 		return verdictApplied
 	}
-	for _, v := range []string{"true", "false"} {
+	for _, v := range []string{"true", "false", "true"} {
 		id, invalid, ok := p.firstRow(ctx, objectType, url.Values{key: {v}}, key)
 		switch {
 		case !ok:

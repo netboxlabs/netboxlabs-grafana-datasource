@@ -151,6 +151,22 @@ func TestSanitizeLog(t *testing.T) {
 	}
 }
 
+// A query that could never work as written, here a filter NetBox would
+// ignore, is the caller's to fix: a 400 with the mapped message. A failure
+// upstream stays a 502 (TestResource_Query_MapsAPIError).
+func TestResource_Query_RefusedFilterIsABadRequest(t *testing.T) {
+	fp := &fakeProvider{queryErr: classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindUnknownFilter, Filter: "tennant", ObjectType: "dcim/devices"}}}
+	d := newTestDatasource(fp)
+	rec := httptest.NewRecorder()
+	d.newRouter().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/query", strings.NewReader(`{"objectType":"dcim/devices"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, `has no filter \"tennant\"`) {
+		t.Errorf("body = %q; want the unknown-filter message", body)
+	}
+}
+
 func TestResource_Query_MapsAPIError(t *testing.T) {
 	fp := &fakeProvider{queryErr: &netbox.APIError{Status: 500, Body: `{"exception":"QuerySetNotOrdered"}`}}
 	d := newTestDatasource(fp)

@@ -515,8 +515,12 @@ func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provide
 	}
 	// A custom-field filter is asked about now, before a nested column waits on
 	// the schema below, so that wait doesn't also spend the time NetBox has to
-	// answer it (askCustomFields). checkFilters joins the question.
-	p.askCustomFields(ctx, spec.ObjectType, spec.Filters)
+	// answer it (askCustomFields). checkFilters waits on the question. Rows
+	// that contradict each other are refused before anything is asked.
+	if err := emptyFamilyConflict(spec.ObjectType, spec.Filters); err != nil {
+		return nil, err
+	}
+	asked := p.askCustomFields(ctx, spec.ObjectType, spec.Filters)
 
 	// The properties of the selection NetBox can serialize — everything the
 	// caller asked for except the columns computed below. Both the projection
@@ -565,7 +569,7 @@ func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provide
 	// (checkFilters): NetBox would answer every row, and a count or a table
 	// would say nothing of it. Its questions are put after the refusals above,
 	// which need no request.
-	if err := p.checkFilters(ctx, spec.ObjectType, spec.Filters); err != nil {
+	if err := p.checkFilters(ctx, spec.ObjectType, spec.Filters, asked); err != nil {
 		return nil, err
 	}
 	batched := idBatchingNeeded(q, orderingReserve(spec.Ordering)+len(",id"))

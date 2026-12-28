@@ -970,6 +970,9 @@ func TestFirstRowVerdict(t *testing.T) {
 		{"applied boolean reading 1 as true", map[string]int{"": 1, probeValue: 1, "true": 3, "1": 3}, nil, verdictBoolean, readsWidget, false},
 		{"applied boolean, its reading unsettled", map[string]int{"": 1, probeValue: 1, "true": 1, "false": 4, "0": 7}, nil, verdictBoolean, readsEither, false},
 		{"ignored", map[string]int{"": 1, probeValue: 1, "true": 1, "false": 1}, nil, verdictIgnored, readsNoBoolean, false},
+		{"ignored, first row removed before every row's read", map[string]int{"": 2, probeValue: 1, "true": 2, "false": 2}, map[string]int{probeValue: 2}, verdictIgnored, readsNoBoolean, false},
+		{"applied, the probe's row read again", map[string]int{"": 1, probeValue: 7}, map[string]int{probeValue: 7}, verdictApplied, readsNoBoolean, false},
+		{"rows still changing when the probe is read again", map[string]int{"": 2, probeValue: 1}, map[string]int{probeValue: 3}, verdictUnknown, readsNoBoolean, false},
 		{"applied boolean, its reading unanswered", map[string]int{"": 1, probeValue: 1, "true": 1, "false": 4, "0": -1}, nil, verdictUnknown, readsEither, false},
 		{"ignored, first row removed meanwhile", map[string]int{"": 1, probeValue: 1, "true": 2, "false": 2, "1": 2}, map[string]int{"": 2}, verdictUnknown, readsEither, false},
 		{"applied boolean, its true changed meanwhile", map[string]int{"": 1, probeValue: 1, "true": 3, "1": 1}, map[string]int{"true": 1}, verdictUnknown, readsEither, false},
@@ -1647,5 +1650,157 @@ func TestQuery_ACustomFieldIsAskedBeforeTheSchemaIsWaitedOn(t *testing.T) {
 	}
 	if n := c.listings.Load(); n != 0 {
 		t.Errorf("the listing ran %d times, want none", n)
+	}
+}
+
+// scriptedRows answers each request by its query, less the paging
+// parameters (brief, start, limit, offset): the next of script's answers to
+// it, the last one repeated. An answer is a row as JSON, "" for none.
+func scriptedRows(t *testing.T, script map[string][]string) *Provider {
+	t.Helper()
+	var mu sync.Mutex
+	reads := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		for _, k := range []string{"brief", startParam, "limit", "offset"} {
+			q.Del(k)
+		}
+		key := q.Encode()
+		answers, ok := script[key]
+		if !ok {
+			t.Errorf("unscripted request %s", key)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		mu.Lock()
+		n := reads[key]
+		reads[key]++
+		mu.Unlock()
+		_, _ = fmt.Fprintf(w, `{"next":null,"results":[%s]}`, answers[min(n, len(answers)-1)])
+	}))
+	t.Cleanup(srv.Close)
+	return New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
+}
+
+// Rows removed between a negation's reads, or added where an older NetBox
+// answers them first, part its answers as NetBox applying it would. The
+// reads such a difference rests on are read again: one that changed says the
+// rows did, and the answer isn't taken as NetBox's. serial is case-blind, so
+// its __n is read for the text the row it kept holds (exactNegationVerdict).
+func TestNegationVerdict_RowsChangedBetweenReads(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, positive string
+		values              []string
+		script              map[string][]string
+		want                verdict
+	}{
+		{"ignored, the first row removed between the two reads", "cf_color__nisw", "cf_color__isw", []string{"re"}, map[string][]string{
+			"cf_color__isw=re":                   {`{"id":1}`, `{"id":2}`},
+			"cf_color__isw=re&cf_color__nisw=re": {`{"id":2}`},
+		}, verdictIgnored},
+		{"ignored, the only row removed between the two reads", "cf_color__nisw", "cf_color__isw", []string{"re"}, map[string][]string{
+			"cf_color__isw=re":                   {`{"id":1}`, ``},
+			"cf_color__isw=re&cf_color__nisw=re": {``},
+		}, verdictOpen},
+		{"applied, its row read again", "cf_color__nisw", "cf_color__isw", []string{"re"}, map[string][]string{
+			"cf_color__isw=re":                   {`{"id":1}`},
+			"cf_color__isw=re&cf_color__nisw=re": {`{"id":3}`},
+		}, verdictApplied},
+		{"the kept row removed before its text is read", "serial__n", "serial", []string{"Acme"}, map[string][]string{
+			"serial=Acme":                    {`{"id":1}`},
+			"serial=Acme&serial__n=Acme":     {`{"id":1}`},
+			"fields=id%2Cserial&serial=Acme": {`{"id":2,"serial":"Acme"}`},
+		}, verdictUnknown},
+		{"the kept row removed before the negation is sent its text", "serial__n", "serial", []string{"Acme"}, map[string][]string{
+			"serial=Acme":                    {`{"id":1}`},
+			"serial=Acme&serial__n=Acme":     {`{"id":1}`},
+			"fields=id%2Cserial&serial=Acme": {`{"id":1,"serial":"ACME"}`},
+			"serial=ACME&serial__n=ACME":     {`{"id":2}`},
+			"serial=ACME":                    {`{"id":2}`},
+		}, verdictUnknown},
+		{"applied beside a case-blind filter, its row read again", "serial__n", "serial", []string{"Acme"}, map[string][]string{
+			"serial=Acme":                    {`{"id":1}`},
+			"serial=Acme&serial__n=Acme":     {`{"id":1}`},
+			"fields=id%2Cserial&serial=Acme": {`{"id":1,"serial":"ACME"}`},
+			"serial=ACME&serial__n=ACME":     {``},
+			"serial=ACME":                    {`{"id":1}`},
+		}, verdictApplied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := scriptedRows(t, tc.script)
+			if got := p.negationVerdict(context.Background(), "dcim/devices", tc.key, tc.positive, tc.values); got != tc.want {
+				t.Errorf("verdict = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// "is empty" and "has any value" on one field are sent as one __empty
+// parameter, the last row's (buildFilterValues), as NetBox would read only
+// the last. Two that disagree are refused as several values that disagree,
+// rather than running the second alone; two that agree are sent.
+func TestCheck_AnEmptyAndAHasAnyValueOnOneFieldAreRefused(t *testing.T) {
+	p, c := scopeFake{}.start(t)
+	_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices",
+		Filters: []provider.Filter{{Field: "status", Operator: "empty"}, {Field: "status", Operator: "nempty"}}})
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindNotABoolean || u.Filter != "status__empty" {
+		t.Fatalf("err = %v, want status__empty refused as not one true or false", err)
+	}
+	if n := c.listings.Load(); n != 0 {
+		t.Errorf("the listing ran %d times, want none", n)
+	}
+	if _, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices",
+		Filters: []provider.Filter{{Field: "status", Operator: "empty"}, {Field: "status", Operator: "empty"}}}); err != nil {
+		t.Errorf("two \"is empty\" rows: err = %v, want them sent", err)
+	}
+
+	// The pair needs no answer to be refused: one on a custom field is refused
+	// while NetBox can't say how it reads, unasked.
+	p, c = scopeFake{probeStatus: http.StatusInternalServerError}.start(t)
+	_, err = p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices",
+		Filters: []provider.Filter{{Field: "cf_owner_ref", Operator: "nempty"}, {Field: "cf_owner_ref", Operator: "empty"}}})
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindNotABoolean || u.Filter != "cf_owner_ref__empty" {
+		t.Fatalf("custom field: err = %v, want cf_owner_ref__empty refused as not one true or false", err)
+	}
+	if n := c.listings.Load() + c.probes.Load(); n != 0 {
+		t.Errorf("custom field: %d listings and requests, want none", n)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if n := len(p.filterFlights) + len(p.ignoredParams); n != 0 {
+		t.Errorf("custom field: %d questions put to NetBox, want none", n)
+	}
+}
+
+// A schema that types a boolean filter as OpenAPI 3.1 does a nullable one,
+// ["boolean","null"], declares a boolean filter: its value is judged as one,
+// unasked. The editor still doesn't offer empty and has-any-value on such an
+// __empty (TestParseFilterFields_UnionTypedEmptyNotOffered).
+func TestCheck_ANullableBooleanTheSchemaListsIsJudged(t *testing.T) {
+	p, c := scopeFake{schema: `{"paths":{"/api/dcim/devices/":{"get":{"parameters":[
+		{"name":"assigned","in":"query","schema":{"type":["boolean","null"]}}]}}}}`}.start(t)
+	_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices",
+		Filters: []provider.Filter{{Field: "assigned", Value: "treu"}}})
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindNotABoolean || u.Filter != "assigned" {
+		t.Fatalf("err = %v, want assigned refused as not one true or false", err)
+	}
+	if n := c.listings.Load() + c.probes.Load(); n != 0 {
+		t.Errorf("%d listings and requests, want none", n)
+	}
+}
+
+// A custom-field question asked before a nested column waits on the schema
+// (askCustomFields) is the one the check waits on, even when its answer isn't
+// kept: a negation whose positive form matches no row is asked once a query.
+func TestQuery_ACustomFieldsAnswerIsntAskedAgainInTheQuery(t *testing.T) {
+	p, c := scopeFake{schemaDelay: 300 * time.Millisecond}.start(t)
+	if _, err := p.Query(context.Background(), provider.QuerySpec{
+		ObjectType: "dcim/devices", Fields: []string{"name", "tenant__name"},
+		Filters: []provider.Filter{{Field: "cf_color", Operator: "n", Value: "blue"}},
+	}); err != nil {
+		t.Fatalf("err = %v, want cf_color__n sent", err)
+	}
+	if n := c.probes.Load(); n != 1 {
+		t.Errorf("the check made %d requests, want 1", n)
 	}
 }

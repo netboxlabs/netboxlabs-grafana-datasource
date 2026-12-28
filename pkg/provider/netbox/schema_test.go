@@ -221,12 +221,18 @@ func TestParseFilterSchema_KeepsEveryDeclaredParam(t *testing.T) {
 		{"name":"speed","in":"query","schema":{"type":"integer"}},
 		{"name":"speed__empty","in":"query","schema":{"type":"array","items":{"type":"integer"}}},
 		{"name":"mtu__empty","in":"query","schema":{"type":"boolean"}},
+		{"name":"enabled","in":"query","schema":{"type":["boolean","null"]}},
+		{"name":"mgmt_only","in":"query","schema":{"type":["null","boolean"]}},
+		{"name":"label","in":"query","schema":{"type":["string","null"]}},
 		{"name":"id","in":"path","schema":{"type":"integer"}}]}}}}`))
 	if err != nil {
 		t.Fatalf("parseFilterSchema: %v", err)
 	}
 	got := params["dcim/interfaces"]
-	for n, typ := range map[string]string{"tag": "string", "tag__any": "string", "speed": "integer", "speed__empty": "array", "mtu__empty": "boolean"} {
+	for n, typ := range map[string]string{"tag": "string", "tag__any": "string", "speed": "integer", "speed__empty": "array", "mtu__empty": "boolean",
+		// A nullable boolean, as OpenAPI 3.1 types one, is judged as a boolean;
+		// another union declares no type.
+		"enabled": "boolean", "mgmt_only": "boolean", "label": ""} {
 		if got, ok := got[n]; !ok || got != typ {
 			t.Errorf("%s: declared %q, present %v, want declared %q", n, got, ok, typ)
 		}

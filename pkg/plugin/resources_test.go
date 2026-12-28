@@ -167,6 +167,20 @@ func TestResource_Query_RefusedFilterIsABadRequest(t *testing.T) {
 	}
 }
 
+// The older kinds a query can't be answered as written are 400s too, as
+// QueryData reports them.
+func TestResource_Query_OtherQueryErrorsAreBadRequests(t *testing.T) {
+	for _, kind := range []provider.ErrorKind{provider.ErrorKindUnknownObjectType, provider.ErrorKindIDFilterIgnored, provider.ErrorKindTooManyIDs} {
+		fp := &fakeProvider{queryErr: classifiedErr{provider.UpstreamError{Kind: kind, ObjectType: "dcim/devices"}}}
+		d := newTestDatasource(fp)
+		rec := httptest.NewRecorder()
+		d.newRouter().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/query", strings.NewReader(`{"objectType":"dcim/devices"}`)))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400", kind, rec.Code)
+		}
+	}
+}
+
 func TestResource_Query_MapsAPIError(t *testing.T) {
 	fp := &fakeProvider{queryErr: &netbox.APIError{Status: 500, Body: `{"exception":"QuerySetNotOrdered"}`}}
 	d := newTestDatasource(fp)

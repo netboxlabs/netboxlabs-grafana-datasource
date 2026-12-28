@@ -43,7 +43,7 @@ func (p *Provider) checkScopeFilters(ctx context.Context, objectType string, fil
 	if !narrows && shaping != "" {
 		return &unknownFilterError{objectType: objectType, param: shaping, notAFilter: true}
 	}
-	return p.checkFilters(ctx, objectType, filters)
+	return p.checkFilters(ctx, objectType, filters, nil)
 }
 
 // scopeBreakingParams are the response parameters that cost a scope addresses
@@ -86,7 +86,10 @@ var scopeBreakingParams = map[string]bool{
 // NetBox's own way for a custom field and on an endpoint NetBox serves
 // (ownReading); a plugin's own filter is asked (booleanVerdict) when its
 // values don't read as one either way. What is kept is how a filter reads;
-// its values are judged on each call, as they are sent (buildFilterValues).
+// its values are judged on each call, each row's as given. Of two
+// empty-family rows on one field only the last is sent (buildFilterValues),
+// and NetBox would read only that one, so two that disagree are refused
+// first, unasked (emptyFamilyConflict).
 //
 // A row that sends nothing isn't judged. Filters are judged in order, and the
 // first NetBox ignores is refused.
@@ -95,9 +98,10 @@ var scopeBreakingParams = map[string]bool{
 // together, and in a call with a schema budget no longer than it has left
 // (checkWait): a cold, slow or failing NetBox must not hold a query, nor fail
 // a rule that may be right. Every question is put at once, a cf_ one before
-// the schema is waited on, here or by the caller (askCustomFields), and each
-// runs apart from the call (askIgnored): one
-// not answered in time is sent unchecked, and its answer is kept for the next
+// the schema is waited on, here or by the caller (askCustomFields, whose
+// questions it is given by row as asked, so an answer that isn't kept isn't
+// asked twice), and each runs apart from the call (askIgnored): one not
+// answered in time is sent unchecked, and its answer is kept for the next
 // call. A schema read before still says what the endpoint declares once it
 // has expired, while it is read again for the next call without waiting, or
 // after that read failed (cachedSchemaParams). One never read yet and still
@@ -106,7 +110,7 @@ var scopeBreakingParams = map[string]bool{
 // call is judged by it. A schema that can't be read, or doesn't list the
 // endpoint, leaves every filter to be asked about, and one that failed holds
 // off its own reading for schemaRetryTTL (schemaFailedRecently).
-func (p *Provider) checkFilters(ctx context.Context, objectType string, filters []provider.Filter) error {
+func (p *Provider) checkFilters(ctx context.Context, objectType string, filters []provider.Filter, asked []*filterFlight) error {
 	deadline := time.Now().Add(p.checkWait(ctx))
 	type param struct {
 		key     string
@@ -115,19 +119,29 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 		refused bool
 		boolean bool // the schema types it boolean
 	}
+	if err := emptyFamilyConflict(objectType, filters); err != nil {
+		return err
+	}
 	var params []param
 	var named bool
-	sent := buildFilterValues(filters)
-	for _, f := range filters {
+	sent := url.Values{} // each row's values, as given
+	for i, f := range filters {
 		key, values, ok := filterParam(f)
-		if !ok || responseParam(key) {
+		if !ok {
+			continue
+		}
+		sent[key] = append(sent[key], values...)
+		if responseParam(key) {
 			continue
 		}
 		q := param{key: key, values: values}
-		if strings.HasPrefix(key, cfPrefix) {
-			q.flight = p.askIgnored(ctx, objectType, key, values)
-		} else {
+		switch {
+		case !strings.HasPrefix(key, cfPrefix):
 			named = true
+		case i < len(asked) && asked[i] != nil:
+			q.flight = asked[i]
+		default:
+			q.flight = p.askIgnored(ctx, objectType, key, values)
 		}
 		params = append(params, q)
 	}
@@ -204,6 +218,28 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 	return nil
 }
 
+// emptyFamilyConflict refuses an empty-family row on a field beside another
+// row that sends its parameter another value, as "has any value" beside "is
+// empty" does: only the last is sent (buildFilterValues), and NetBox would
+// read only that one. No reading is needed to say so, so a caller runs it
+// before anything is asked (checkFilters, Query).
+func emptyFamilyConflict(objectType string, filters []provider.Filter) error {
+	sent := url.Values{}
+	empties := map[string]bool{} // the parameters empty-family rows send
+	for _, f := range filters {
+		if key, values, ok := filterParam(f); ok {
+			sent[key] = append(sent[key], values...)
+			empties[key] = empties[key] || isEmptyFamily(f.Operator)
+		}
+	}
+	for _, f := range filters {
+		if key, _, ok := filterParam(f); ok && empties[key] && !takesOneBoolean(readsSelect, sent[key]) {
+			return &unknownFilterError{objectType: objectType, param: key, notABoolean: true}
+		}
+	}
+	return nil
+}
+
 // ownReading is how a boolean filter on objectType reads its value as far as
 // NetBox's code says: as its own do (readsSelect) for a custom field, which
 // NetBox builds whatever the model (CustomField.to_filter), and on an
@@ -269,16 +305,19 @@ func takesOneBoolean(r booleanReading, values []string) bool {
 }
 
 // askCustomFields puts checkFilters' questions about filters' custom fields
-// (cf_) to NetBox without waiting for the answers. A caller that waits on
-// something else first, as Query waits on the schema for a nested column,
-// starts them before it: checkFilters then joins them (askIgnored), and the
-// time spent waiting is time NetBox has had to answer.
-func (p *Provider) askCustomFields(ctx context.Context, objectType string, filters []provider.Filter) {
-	for _, f := range filters {
+// (cf_) to NetBox without waiting for the answers, and returns them by row. A
+// caller that waits on something else first, as Query waits on the schema for
+// a nested column, starts them before it and gives them to checkFilters
+// (asked), which waits on them: the time spent waiting is time NetBox has had
+// to answer, and an answer that isn't kept (verdictOpen) is still this call's.
+func (p *Provider) askCustomFields(ctx context.Context, objectType string, filters []provider.Filter) []*filterFlight {
+	asked := make([]*filterFlight, len(filters))
+	for i, f := range filters {
 		if key, values, ok := filterParam(f); ok && !responseParam(key) && strings.HasPrefix(key, cfPrefix) {
-			p.askIgnored(ctx, objectType, key, values)
+			asked[i] = p.askIgnored(ctx, objectType, key, values)
 		}
 	}
+	return asked
 }
 
 // cachedSchemaParams is the query parameters objectType declares in the last
@@ -346,13 +385,14 @@ var negatedLookups = map[string]string{"n": "", "nic": "ic", "nie": "ie", "nisw"
 //
 // Only an answer that NetBox ignores it refuses anything (verdict), and how a
 // boolean filter reads, its values (takesOneBoolean). Answers are kept for
-// cacheTTL per branch (a negation's per value too), so a rule refused on
-// every evaluation doesn't ask again each time. One NetBox can't give, a
-// request failing, is kept for schemaRetryTTL only, so it isn't asked on
-// every query but a filter it ignores isn't sent unchecked for long; one it
-// was too slow to give, for cacheTTL, so the requests that took too long
-// aren't sent again each minute, bar a boolean's reading (booleanVerdict). One
-// the rows as they stand can't give isn't kept: the next call asks again.
+// cacheTTL per branch (a negation's per value too), so a rule refused on every
+// evaluation doesn't ask again each time. One NetBox can't give, a request
+// failing or the rows changing between reads, is kept for schemaRetryTTL only,
+// so it isn't asked on every query but a filter it ignores isn't sent
+// unchecked for long; one it was too slow to give, for cacheTTL, so the
+// requests that took too long aren't sent again each minute, bar a boolean's
+// reading (booleanVerdict). One the rows as they stand can't give isn't kept:
+// the next call asks again.
 func (p *Provider) askIgnored(ctx context.Context, objectType, key string, values []string) *filterFlight {
 	return p.ignoredFlight(ctx, objectType, key, values, true)
 }
@@ -429,7 +469,7 @@ const (
 	// nothing NetBox would have, so it is sent, and the next call asks again.
 	verdictOpen verdict = iota
 	// verdictUnknown is an answer NetBox can't give: a request failed or ran
-	// out of time. The filter is sent.
+	// out of time, or the rows changed between its reads. The filter is sent.
 	verdictUnknown
 	// verdictApplied is NetBox applying the parameter.
 	verdictApplied
@@ -489,7 +529,10 @@ type ignoredParam struct {
 // so with the first of every row. One it applies answers a value no row holds
 // (probeValue) with a 400 naming it, as it validates the value, or with no
 // rows, which says so once rows are known to exist (rowsExist), or with
-// another first row.
+// another first row. A first row removed between the two reads, or a row
+// added that a NetBox before 4.6 answers first, parts them too, so the probe
+// is read again: still on its row, the filter is applied; on every row's
+// first now, it is judged as one that answered it.
 //
 // A boolean filter drops a value it can't read and answers every row too, so
 // true and false are sent next. Either answering another first row, or none,
@@ -517,7 +560,15 @@ func (p *Provider) positiveVerdict(ctx context.Context, objectType, key string) 
 	case first == "":
 		return verdictOpen, readsNoBoolean
 	case id != first:
-		return verdictApplied, readsNoBoolean
+		again, invalid, ok := p.firstRow(ctx, objectType, url.Values{key: {probeValue}}, key)
+		switch {
+		case !ok:
+			return verdictUnknown, readsNoBoolean
+		case invalid || again == id:
+			return verdictApplied, readsNoBoolean
+		case again != first:
+			return verdictUnknown, readsNoBoolean
+		}
 	}
 	// The probe answered every row: the filter is ignored, or boolean, and
 	// either way NetBox drops a value no boolean of its kind reads.
@@ -658,11 +709,15 @@ func (p *Provider) rowsExist(ctx context.Context, objectType string) verdict {
 // the two are sent together. Applied, the negation drops the rows the
 // positive form matches, its first row among them: the two answer another
 // first row, or none. Ignored, the two are the positive form's query, and
-// answer its first row. But NetBox builds __n as an exact match whatever the
-// positive form's lookup, so beside a case-blind one (serial) it drops only
-// the rows holding the value exactly: a __n that keeps the first row is read
-// further (exactNegationVerdict). A 400 there is the negation's, as the
-// positive form alone was taken, when it names the negation: NetBox reads it.
+// answer its first row. Rows removed or added between the reads part them
+// too, so the positive form is read again: still on its row, the negation
+// dropped it; on the two's row now, the negation changed nothing, and is
+// judged as one that kept it. But NetBox builds __n as an exact match
+// whatever the positive form's lookup, so beside a case-blind one (serial) it
+// drops only the rows holding the value exactly: a __n that keeps the first
+// row is read further (exactNegationVerdict). A 400 there is the negation's,
+// as the positive form alone was taken, when it names the negation: NetBox
+// reads it.
 //
 // A positive form that refuses the values, naming itself, matches no rows to
 // judge by. The negation is sent alone instead. NetBox builds it from the
@@ -689,42 +744,62 @@ func (p *Provider) negationVerdict(ctx context.Context, objectType, key, positiv
 	switch {
 	case !ok:
 		return verdictUnknown
-	case invalid || id != first:
+	case invalid:
 		return verdictApplied
-	case strings.HasSuffix(key, "__n"):
-		return p.exactNegationVerdict(ctx, objectType, key, positive, values)
+	case id != first:
+		again, refused, ok := p.firstRow(ctx, objectType, url.Values{positive: values}, positive)
+		switch {
+		case !ok || refused:
+			return verdictUnknown
+		case again == first:
+			return verdictApplied
+		case again != id:
+			return verdictUnknown
+		case again == "":
+			return verdictOpen
+		}
+		first = again
+	}
+	if strings.HasSuffix(key, "__n") {
+		return p.exactNegationVerdict(ctx, objectType, key, positive, values, first)
 	}
 	return verdictIgnored
 }
 
-// exactNegationVerdict settles a __n that kept the first row its positive
-// form matches. NetBox builds __n as an exact match whatever the positive
+// exactNegationVerdict settles a __n that kept the first row its positive form
+// matches, kept. NetBox builds __n as an exact match whatever the positive
 // form's lookup, and the other negations with the same lookup as theirs. So
-// beside a case-blind positive form (serial) that is also the negation
-// applied to values the row doesn't hold exactly. The row is read. Holding
-// one of the values exactly, it would have been dropped: the negation is
-// ignored. Holding other text, the two are asked again with that text, which
-// the row holds exactly: applied, the negation drops it, and they answer
-// another first row, or none; ignored, they answer it, the first of the rows
-// the positive form matches. Holding no text (a number, a reference, a
-// choice, null, or a field it doesn't have), the positive form matched it
-// exactly, and holding empty text, the positive form matched it as it matches
-// every row: ignored.
-func (p *Provider) exactNegationVerdict(ctx context.Context, objectType, key, positive string, values []string) verdict {
+// beside a case-blind positive form (serial) that is also the negation applied
+// to values the row doesn't hold exactly. The row is read. Holding one of the
+// values exactly, it would have been dropped: the negation is ignored. Holding
+// other text, the two are asked again with that text, which the row holds
+// exactly: applied, the negation drops it, and they answer another first row,
+// or none; ignored, they answer it, the first of the rows the positive form
+// matches. Holding no text (a number, a reference, a choice, null, or a field
+// it doesn't have), the positive form matched it exactly, and holding empty
+// text, the positive form matched it as it matches every row: ignored. The
+// rows changing meanwhile says nothing of how NetBox reads the negation
+// (verdictUnknown): a row read that isn't kept, or, when the two asked with
+// its text answer another, a positive form no longer answering it first.
+func (p *Provider) exactNegationVerdict(ctx context.Context, objectType, key, positive string, values []string, kept string) verdict {
 	row, held, text, ok := p.heldText(ctx, objectType, positive, url.Values{positive: values})
 	switch {
-	case !ok:
+	case !ok || row != kept:
 		return verdictUnknown
 	case !text || held == "" || slices.Contains(values, held):
 		return verdictIgnored
-	case row == "":
-		return verdictUnknown
 	}
 	id, invalid, ok := p.firstRow(ctx, objectType, url.Values{positive: {held}, key: {held}}, key)
 	switch {
 	case !ok:
 		return verdictUnknown
-	case invalid || id != row:
+	case invalid:
+		return verdictApplied
+	case id != row:
+		again, refused, ok := p.firstRow(ctx, objectType, url.Values{positive: {held}}, positive)
+		if !ok || refused || again != row {
+			return verdictUnknown
+		}
 		return verdictApplied
 	}
 	return verdictIgnored

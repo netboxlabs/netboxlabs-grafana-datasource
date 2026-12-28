@@ -34,7 +34,8 @@ func buildFilterValues(filters []provider.Filter) url.Values {
 		// __empty is a BooleanFilter: "empty" asks for true, "nempty" ("has any
 		// value") asks for false. Set (not Add) because repeated __empty params
 		// resolve to the last one — two empty-family rows on one field are a
-		// conflict the editor flags rather than something to encode twice.
+		// conflict the editor flags, and checkFilters refuses, rather than
+		// something to encode twice.
 		if isEmptyFamily(f.Operator) {
 			q.Set(key, values[0])
 			continue
@@ -92,7 +93,7 @@ func (p *Provider) Topology(ctx context.Context, spec provider.TopologySpec) (*p
 
 	// A device filter NetBox would ignore is refused (checkFilters): the
 	// topology would take in every device.
-	if err := p.checkFilters(ctx, "dcim/devices", spec.Filters); err != nil {
+	if err := p.checkFilters(ctx, "dcim/devices", spec.Filters, nil); err != nil {
 		return nil, err
 	}
 	devRows, total, err := p.fetchRows(ctx, "dcim/devices", buildFilterValues(spec.Filters), limit)

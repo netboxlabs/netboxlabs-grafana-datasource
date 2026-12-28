@@ -74,8 +74,14 @@ func isEmptyFamily(op string) bool { return op == "empty" || op == "nempty" }
 
 // Topology returns devices as nodes and inter-device links as edges: logical
 // cable paths (default — patch panels and circuits resolve to the far device)
-// or raw physical cables, plus wireless links in both views.
+// or raw physical cables, plus wireless links in both views. A value NetBox
+// refuses in one of the device filters is the query's (refusedFilter).
 func (p *Provider) Topology(ctx context.Context, spec provider.TopologySpec) (*provider.Graph, error) {
+	g, err := p.topology(ctx, spec)
+	return g, refusedFilter(err, "dcim/devices", spec.Filters)
+}
+
+func (p *Provider) topology(ctx context.Context, spec provider.TopologySpec) (*provider.Graph, error) {
 	// One branch for every request and cache key this call makes (pinBranch).
 	ctx, branch := p.client.pinBranch(ctx)
 	// Clamped to the ceiling rather than reset to the default, matching Query.

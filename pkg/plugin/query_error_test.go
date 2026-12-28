@@ -468,6 +468,43 @@ type classifiedErr struct{ u provider.UpstreamError }
 func (e classifiedErr) Error() string                           { return "classified" }
 func (e classifiedErr) Classification() *provider.UpstreamError { return &e.u }
 
+// A filter value NetBox refuses (an id of "abc") is the query's to change, as
+// the plugin's own refusals are: a 400, not a failure of the datasource, with a
+// message naming the filter.
+func TestQueryError_ARefusedValueIsABadRequest(t *testing.T) {
+	err := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindRefusedValue, Status: 400, Filter: "id", ObjectType: "dcim/devices"}}
+	if got, want := queryErrorMessage(err, false), `NetBox refused the value of "id" on dcim/devices (HTTP 400). Check that filter's value and try again.`; got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if got := queryErrorStatus(err); got != backend.StatusBadRequest {
+		t.Errorf("status = %v, want bad request", got)
+	}
+}
+
+// A 400 that names none of the query's filters may not be the query's: a
+// proxy's page keeps its message and stays the datasource's failure, and so
+// does an unknown branch, as a real branch's name goes untranslated when the
+// branch list couldn't be read or predates the branch.
+func TestQueryError_OtherNetBox400sStayInternal(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"a proxy's page", &netbox.APIError{Status: 400, URL: "http://nb/api/dcim/devices/", Body: "<html><body>Request Line is too large</body></html>"},
+			"NetBox rejected this query (HTTP 400). Check the filters and try again."},
+		{"an unknown branch", &netbox.APIError{Status: 400, URL: "http://nb/api/dcim/devices/", Body: `{"detail":"Invalid branch identifier: nope-branch"}`},
+			"NetBox didn't recognize that branch. Check the branch name or schema id against the branch list."},
+	} {
+		if got := queryErrorMessage(tc.err, false); got != tc.want {
+			t.Errorf("%s: message = %q, want %q", tc.name, got, tc.want)
+		}
+		if got := queryErrorStatus(tc.err); got != backend.StatusInternal {
+			t.Errorf("%s: status = %v, want internal", tc.name, got)
+		}
+	}
+}
+
 // A long id list read in batches on an object type whose endpoint ignored the
 // id filter is the query's to change, not an outage: its own message, a 400.
 // It doesn't suggest fewer ids: a shorter list is read unbatched, unchecked,

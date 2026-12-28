@@ -170,7 +170,8 @@ func TestResource_Query_RefusedFilterIsABadRequest(t *testing.T) {
 // The older kinds a query can't be answered as written are 400s too, as
 // QueryData reports them.
 func TestResource_Query_OtherQueryErrorsAreBadRequests(t *testing.T) {
-	for _, kind := range []provider.ErrorKind{provider.ErrorKindUnknownObjectType, provider.ErrorKindIDFilterIgnored, provider.ErrorKindTooManyIDs} {
+	for _, kind := range []provider.ErrorKind{provider.ErrorKindUnknownObjectType, provider.ErrorKindIDFilterIgnored, provider.ErrorKindTooManyIDs,
+		provider.ErrorKindRefusedValue} {
 		fp := &fakeProvider{queryErr: classifiedErr{provider.UpstreamError{Kind: kind, ObjectType: "dcim/devices"}}}
 		d := newTestDatasource(fp)
 		rec := httptest.NewRecorder()

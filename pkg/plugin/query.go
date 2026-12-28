@@ -1063,13 +1063,13 @@ func (d *Datasource) queryErrorResponse(err error) backend.DataResponse {
 // a NetBox 500, an unreachable host — stays StatusInternal, which is the honest
 // "our side broke, try again". A query that could never have worked as written
 // is a bad request, and saying otherwise tells the reader to retry something
-// only they can fix: one the plugin refuses, or one NetBox refuses naming one of
-// the query's filters (an id of "abc"). A 400 naming none (a proxy's page) may
-// not be the query's, so it stays StatusInternal, as does an unknown branch: a
-// branch list that couldn't be read, or was read before the branch was made,
-// sends a real branch's name untranslated. object-types-unreadable is an
-// annotation refusal, but of a read that failed upstream, often in passing, so
-// it is StatusInternal too.
+// only they can fix: one the plugin refuses, one NetBox refuses naming one of
+// the query's filters (an id of "abc"), or a branch NetBox's branch list says
+// it doesn't have. A 400 naming none (a proxy's page) may not be the query's,
+// so it stays StatusInternal, as does a refused branch the list couldn't
+// confirm missing: a real branch's name goes untranslated when the list
+// couldn't be read. object-types-unreadable is an annotation refusal, but of a
+// read that failed upstream, often in passing, so it is StatusInternal too.
 func queryErrorStatus(err error) backend.Status {
 	if u := provider.Classify(err); u != nil {
 		switch {
@@ -1078,7 +1078,7 @@ func queryErrorStatus(err error) backend.Status {
 		case u.Kind == provider.ErrorKindUnknownObjectType, u.Kind == provider.ErrorKindAnnotation, u.Kind == provider.ErrorKindIDFilterIgnored,
 			u.Kind == provider.ErrorKindTooManyIDs, u.Kind == provider.ErrorKindUnknownFilter, u.Kind == provider.ErrorKindNotAFilter,
 			u.Kind == provider.ErrorKindNotABoolean, u.Kind == provider.ErrorKindIgnoredValue,
-			u.Kind == provider.ErrorKindRefusedValue:
+			u.Kind == provider.ErrorKindRefusedValue, u.Kind == provider.ErrorKindInvalidBranch && u.BranchMissing:
 			return backend.StatusBadRequest
 		}
 	}

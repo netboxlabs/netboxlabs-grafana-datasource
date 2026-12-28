@@ -147,13 +147,13 @@ func TestFetchBranches_TransientVsAuthoritative(t *testing.T) {
 		return NewClient(srv.URL, "t", &http.Client{Timeout: 5 * time.Second})
 	}
 
-	if _, _, absent, ok := client(http.StatusInternalServerError, `oops`).fetchBranches(context.Background()); ok || absent {
+	if _, _, absent, _, ok := client(http.StatusInternalServerError, `oops`).fetchBranches(context.Background()); ok || absent {
 		t.Errorf("5xx should be a transient failure: ok=%v absent=%v, want false/false", ok, absent)
 	}
-	if names, _, absent, ok := client(http.StatusNotFound, `{"detail":"Not found."}`).fetchBranches(context.Background()); !ok || !absent || len(names) != 0 {
+	if names, _, absent, _, ok := client(http.StatusNotFound, `{"detail":"Not found."}`).fetchBranches(context.Background()); !ok || !absent || len(names) != 0 {
 		t.Errorf("404 should be authoritative absence: ok=%v absent=%v names=%d, want true/true/0", ok, absent, len(names))
 	}
-	if names, _, absent, ok := client(0, `{"count":1,"next":null,"results":[{"name":"b","schema_id":"s1"}]}`).fetchBranches(context.Background()); !ok || absent || names["b"] != "s1" {
+	if names, _, absent, complete, ok := client(0, `{"count":1,"next":null,"results":[{"name":"b","schema_id":"s1"}]}`).fetchBranches(context.Background()); !ok || absent || !complete || names["b"] != "s1" {
 		t.Errorf("success should populate: ok=%v absent=%v names=%v, want true/false/{b:s1}", ok, absent, names)
 	}
 }

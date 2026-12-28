@@ -170,14 +170,17 @@ func TestResource_Query_RefusedFilterIsABadRequest(t *testing.T) {
 // The older kinds a query can't be answered as written are 400s too, as
 // QueryData reports them.
 func TestResource_Query_OtherQueryErrorsAreBadRequests(t *testing.T) {
-	for _, kind := range []provider.ErrorKind{provider.ErrorKindUnknownObjectType, provider.ErrorKindIDFilterIgnored, provider.ErrorKindTooManyIDs,
-		provider.ErrorKindRefusedValue} {
-		fp := &fakeProvider{queryErr: classifiedErr{provider.UpstreamError{Kind: kind, ObjectType: "dcim/devices"}}}
+	for _, u := range []provider.UpstreamError{
+		{Kind: provider.ErrorKindUnknownObjectType}, {Kind: provider.ErrorKindIDFilterIgnored}, {Kind: provider.ErrorKindTooManyIDs},
+		{Kind: provider.ErrorKindRefusedValue}, {Kind: provider.ErrorKindInvalidBranch, BranchMissing: true},
+	} {
+		u.ObjectType = "dcim/devices"
+		fp := &fakeProvider{queryErr: classifiedErr{u}}
 		d := newTestDatasource(fp)
 		rec := httptest.NewRecorder()
 		d.newRouter().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/query", strings.NewReader(`{"objectType":"dcim/devices"}`)))
 		if rec.Code != http.StatusBadRequest {
-			t.Errorf("%s: status = %d, want 400", kind, rec.Code)
+			t.Errorf("%s: status = %d, want 400", u.Kind, rec.Code)
 		}
 	}
 }

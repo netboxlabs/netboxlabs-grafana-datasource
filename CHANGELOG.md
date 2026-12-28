@@ -18,9 +18,10 @@
   one field, or a variable's All unless its Custom all value is `$__all`. A
   scope also refuses a paging or shaping parameter that would cost it
   addresses, such as `offset` or `fields`.
-- **A filter value NetBox refuses is the query's fault.** Such a query (an id
-  of `abc`, say) failed with status 500, as if the datasource had broken. It is
-  now a 400, and the message names the filter.
+- **A filter value NetBox refuses, or a branch it doesn't have, is the query's
+  fault.** Such a query (an id of `abc`, say) failed with status 500, as if the
+  datasource had broken. It is now a 400, and a refused value's message names
+  the filter.
 
 ## 1.2.0 (2026-12-21)
 

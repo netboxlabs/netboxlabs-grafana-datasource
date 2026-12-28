@@ -35,6 +35,8 @@ const (
 	// upstream cannot order it.
 	ErrorKindNotOrderable ErrorKind = "not-orderable"
 	// ErrorKindInvalidBranch is a branch identifier the upstream does not know.
+	// BranchMissing says whether its branch list confirmed it has no such
+	// branch; unset, the branch may exist and its name couldn't be checked.
 	ErrorKindInvalidBranch ErrorKind = "invalid-branch"
 	// ErrorKindUnknownObjectType is the USER's input, not an upstream failure:
 	// an object type this instance does not report. It is separate from
@@ -174,6 +176,10 @@ type UpstreamError struct {
 	// there is one). It is free text from the query editor, so the plugin layer
 	// bounds it.
 	Filter string
+	// BranchMissing is set only for ErrorKindInvalidBranch, when the upstream's
+	// branch list, read after the refusal, has no such branch: the query is
+	// what has to change.
+	BranchMissing bool
 	// KnownTypes is set only for ErrorKindUnknownObjectType: how many types the
 	// instance does report, so the message can say how far off the input was.
 	KnownTypes int

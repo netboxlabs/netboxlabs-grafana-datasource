@@ -157,7 +157,7 @@ func (d *Datasource) handleQuery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if req.ObjectType == "" {
+	if strings.Trim(req.ObjectType, "/") == "" {
 		writeError(w, http.StatusBadRequest, errMsg("objectType is required"))
 		return
 	}

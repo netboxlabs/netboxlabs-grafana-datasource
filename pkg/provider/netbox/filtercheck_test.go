@@ -2,6 +2,7 @@ package netbox
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/bits"
 	"net/http"
@@ -1790,7 +1791,7 @@ func TestCheck_ANullableBooleanTheSchemaListsIsJudged(t *testing.T) {
 }
 
 // A custom-field question asked before a nested column waits on the schema
-// (askCustomFields) is the one the check waits on, even when its answer isn't
+// (askAhead) is the one the check waits on, even when its answer isn't
 // kept: a negation whose positive form matches no row is asked once a query.
 func TestQuery_ACustomFieldsAnswerIsntAskedAgainInTheQuery(t *testing.T) {
 	p, c := scopeFake{schemaDelay: 300 * time.Millisecond}.start(t)
@@ -1802,5 +1803,140 @@ func TestQuery_ACustomFieldsAnswerIsntAskedAgainInTheQuery(t *testing.T) {
 	}
 	if n := c.probes.Load(); n != 1 {
 		t.Errorf("the check made %d requests, want 1", n)
+	}
+}
+
+// Installed plugins, and the background queues and workers, serve rows with
+// no id, and filter on nothing. The check tells their rows apart by a property
+// that stays put, the package or the name, so a filter given there is judged,
+// and refused, as on any endpoint: a queue's job count changing between reads
+// doesn't count, nor a row read brief, or projected to the field a negation
+// reads, as an endpoint of a plugin's may serve one.
+func TestCheck_RowsWithoutAnIDAreJudged(t *testing.T) {
+	plugins := []string{
+		`{"name":"Branching","package":"netbox_branching","label":"b","jobs":%d}`,
+		`{"name":"Diode","package":"netbox_diode_plugin","label":"d","jobs":%d}`}
+	queues := []string{
+		`{"name":"default","label":"b","jobs":%d}`,
+		`{"name":"high","label":"d","jobs":%d}`}
+	for _, tc := range []struct {
+		objectType    string
+		bare          bool // a JSON array, not a page
+		brief, fields bool // honors brief, fields, as NetBox's own serializers do
+		rows          []string
+	}{
+		{"plugins/installed-plugins", true, false, false, plugins},
+		{"core/background-queues", false, false, false, queues},
+		{"plugins/gear/queues", false, true, true, queues},
+		{"plugins/gear/packages", false, false, true, plugins},
+		{"plugins/gear/briefs", false, true, true, plugins},
+	} {
+		var n atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			q := r.URL.Query()
+			jobs := n.Add(1)
+			var rows []string
+			for _, row := range tc.rows {
+				var m map[string]json.RawMessage
+				_ = json.Unmarshal(fmt.Appendf(nil, row, jobs), &m)
+				keep := map[string]bool{}
+				switch {
+				case tc.fields && q.Has(fieldsParam):
+					for _, f := range strings.Split(q.Get(fieldsParam), ",") {
+						keep[f] = true
+					}
+				case tc.brief && q.Has("brief"):
+					keep["name"] = true
+				}
+				if len(keep) > 0 {
+					for k := range m {
+						if !keep[k] {
+							delete(m, k)
+						}
+					}
+				}
+				b, _ := json.Marshal(m)
+				rows = append(rows, string(b))
+			}
+			list := "[" + strings.Join(rows, ",") + "]"
+			if tc.bare {
+				_, _ = w.Write([]byte(list))
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"count":%d,"next":null,"results":%s}`, len(rows), list)
+		}))
+		p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
+		if got, _ := p.positiveVerdict(context.Background(), tc.objectType, "nmae"); got != verdictIgnored {
+			t.Errorf("%s nmae: verdict = %d, want ignored", tc.objectType, got)
+		}
+		for _, neg := range []struct {
+			key, positive string
+			values        []string
+		}{
+			{"name__nisw", "name__isw", []string{"Branching", "default"}},
+			{"name__n", "name", []string{"Branching", "default"}},
+			{"label__n", "label", []string{"b"}},
+		} {
+			if got := p.negationVerdict(context.Background(), tc.objectType, neg.key, neg.positive, neg.values); got != verdictIgnored {
+				t.Errorf("%s %s: verdict = %d, want ignored", tc.objectType, neg.key, got)
+			}
+		}
+		srv.Close()
+	}
+}
+
+// A negation is asked with its positive form beside it, which would double
+// its length. A long one is asked in parts no longer than the negation alone,
+// as the listing sends it, so a request NetBox's front end would refuse as too
+// long where the listing fits doesn't leave a negation it ignores unchecked.
+func TestNegationVerdict_ALongNegationIsAskedInParts(t *testing.T) {
+	var values []string
+	for i := range 300 {
+		values = append(values, fmt.Sprintf("tenant-%03d", i))
+	}
+	limit := len(url.Values{"tennant__n": values}.Encode()) + 200
+	var longest atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := int64(len(r.URL.RawQuery))
+		for old := longest.Load(); n > old && !longest.CompareAndSwap(old, n); old = longest.Load() {
+		}
+		if int(n) > limit {
+			w.WriteHeader(http.StatusRequestURITooLong)
+			return
+		}
+		_, _ = w.Write([]byte(`{"next":null,"results":[{"id":1}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
+	if got := p.negationVerdict(context.Background(), "dcim/devices", "tennant__n", "tennant", values); got != verdictIgnored {
+		t.Errorf("verdict = %d, want ignored; the longest request was %d bytes against a limit of %d", got, longest.Load(), limit)
+	}
+}
+
+// A schema read before, expired and being read again, still says which named
+// filters the endpoint doesn't declare. Those are asked before a nested
+// column waits on the new read, as custom fields are, so a read slow enough
+// to spend the query's wait doesn't send a misspelled one unchecked.
+func TestQuery_AFilterTheKeptSchemaLacksIsAskedBeforeANestedColumnWaits(t *testing.T) {
+	p, c := scopeFake{refetchDelay: 3 * time.Second}.start(t)
+	p.namesWaitOverride = 700 * time.Millisecond
+	if _, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices",
+		Filters: []provider.Filter{{Field: "tenant", Value: "acme"}}}); err != nil {
+		t.Fatalf("reading the schema: err = %v", err)
+	}
+	p.mu.Lock()
+	e := p.schemaByBranch[""]
+	e.expiry = time.Now().Add(-time.Second)
+	p.schemaByBranch[""] = e
+	p.mu.Unlock()
+	_, err := p.Query(context.Background(), provider.QuerySpec{
+		ObjectType: "dcim/devices", Fields: []string{"name", "tenant__name"},
+		Filters: []provider.Filter{{Field: "tennant", Value: "acme"}},
+	})
+	if u := provider.Classify(err); u == nil || u.Filter != "tennant" {
+		t.Fatalf("err = %v, want tennant refused", err)
+	}
+	if n := c.listings.Load(); n != 1 {
+		t.Errorf("the listing ran %d times, want once, for the first query", n)
 	}
 }

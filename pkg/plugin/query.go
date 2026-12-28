@@ -360,8 +360,9 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, c consumer)
 		return backend.DataResponse{Frames: frames}
 	}
 
-	if qm.ObjectType == "" {
-		// Nothing selected yet; return an empty response.
+	if strings.Trim(qm.ObjectType, "/") == "" {
+		// Nothing selected yet, slashes alone naming none either (the provider
+		// trims them); return an empty response.
 		return backend.DataResponse{}
 	}
 

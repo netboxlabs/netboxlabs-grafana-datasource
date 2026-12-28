@@ -98,9 +98,9 @@ var scopeBreakingParams = map[string]bool{
 // together, and in a call with a schema budget no longer than it has left
 // (checkWait): a cold, slow or failing NetBox must not hold a query, nor fail
 // a rule that may be right. Every question is put at once, a cf_ one before
-// the schema is waited on, here or by the caller (askCustomFields, whose
-// questions it is given by row as asked, so an answer that isn't kept isn't
-// asked twice), and each runs apart from the call (askIgnored): one not
+// the schema is waited on, here or by the caller (askAhead, whose questions it
+// is given by row as asked, so an answer that isn't kept isn't asked twice),
+// and each runs apart from the call (askIgnored): one not
 // answered in time is sent unchecked, and its answer is kept for the next
 // call. A schema read before still says what the endpoint declares once it
 // has expired, while it is read again for the next call without waiting, or
@@ -117,7 +117,8 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 		values  []string
 		flight  *filterFlight
 		refused bool
-		boolean bool // the schema types it boolean
+		boolean bool          // the schema types it boolean
+		early   *filterFlight // asked by the caller (askAhead)
 	}
 	if err := emptyFamilyConflict(objectType, filters); err != nil {
 		return err
@@ -135,11 +136,14 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 			continue
 		}
 		q := param{key: key, values: values}
+		if i < len(asked) {
+			q.early = asked[i]
+		}
 		switch {
 		case !strings.HasPrefix(key, cfPrefix):
 			named = true
-		case i < len(asked) && asked[i] != nil:
-			q.flight = asked[i]
+		case q.early != nil:
+			q.flight = q.early
 		default:
 			q.flight = p.askIgnored(ctx, objectType, key, values)
 		}
@@ -184,6 +188,8 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 			case declared != nil && negatesResponseParam(q.key):
 				// The schema lists the endpoint, and it isn't declared.
 				params[i].refused = true
+			case q.early != nil:
+				params[i].flight = q.early
 			case slow && !known:
 				params[i].flight = p.keptIgnored(ctx, objectType, q.key, q.values)
 			default:
@@ -304,18 +310,31 @@ func takesOneBoolean(r booleanReading, values []string) bool {
 	return true
 }
 
-// askCustomFields puts checkFilters' questions about filters' custom fields
-// (cf_) to NetBox without waiting for the answers, and returns them by row. A
+// askAhead puts to NetBox, without waiting for the answers, the questions
+// checkFilters asks without waiting on the schema, and returns them by row:
+// about each custom-field filter (cf_), and about each named one that a schema
+// already read, expired or not (cachedSchemaParams), doesn't declare, or every
+// named one while a failed read holds off the next (schemaFailedRecently). A
 // caller that waits on something else first, as Query waits on the schema for
 // a nested column, starts them before it and gives them to checkFilters
-// (asked), which waits on them: the time spent waiting is time NetBox has had
-// to answer, and an answer that isn't kept (verdictOpen) is still this call's.
-func (p *Provider) askCustomFields(ctx context.Context, objectType string, filters []provider.Filter) []*filterFlight {
+// (asked), which waits on them: the time spent waiting, a slow read of an
+// expired schema's successor among it, is time NetBox has had to answer, and
+// an answer that isn't kept (verdictOpen) is still this call's.
+func (p *Provider) askAhead(ctx context.Context, objectType string, filters []provider.Filter) []*filterFlight {
 	asked := make([]*filterFlight, len(filters))
+	declared, known, _ := p.cachedSchemaParams(ctx, objectType)
+	known = known || p.schemaFailedRecently(ctx)
 	for i, f := range filters {
-		if key, values, ok := filterParam(f); ok && !responseParam(key) && strings.HasPrefix(key, cfPrefix) {
-			asked[i] = p.askIgnored(ctx, objectType, key, values)
+		key, values, ok := filterParam(f)
+		if !ok || responseParam(key) {
+			continue
 		}
+		if !strings.HasPrefix(key, cfPrefix) {
+			if _, isDeclared := declared[key]; !known || isDeclared || (declared != nil && negatesResponseParam(key)) {
+				continue
+			}
+		}
+		asked[i] = p.askIgnored(ctx, objectType, key, values)
 	}
 	return asked
 }
@@ -630,14 +649,14 @@ func (p *Provider) booleanVerdict(ctx context.Context, objectType, key string, a
 	return verdictBoolean, reading
 }
 
-// firstRow is the id of the first row q matches on objectType's list
-// endpoint, or "" for none, read brief from start=0. NetBox 4.6 and later
-// then pages by cursor: it doesn't count, and answers in primary-key order,
-// so rows added meanwhile come last. An older one ignores start, as any
+// firstRow is the identity of the first row q matches on objectType's list
+// endpoint (rowIdentity), or "" for none, read brief from start=0. NetBox 4.6
+// and later then pages by cursor: it doesn't count, and answers in primary-key
+// order, so rows added meanwhile come last. An older one ignores start, as any
 // parameter it doesn't know, and answers in its own order, counted, as it
-// answers every listing. The same query answers the same first row either
-// way. invalid reports a 400 that names blame, NetBox refusing that
-// parameter's value; ok is false for any other failure.
+// answers every listing. The same query answers the same first row either way.
+// invalid reports a 400 that names blame, NetBox refusing that parameter's
+// value; ok is false for any other failure.
 func (p *Provider) firstRow(ctx context.Context, objectType string, q url.Values, blame string) (id string, invalid, ok bool) {
 	q.Set("brief", "true")
 	res, err := p.fetchList(ctx, objectType, q, 1, true)
@@ -650,13 +669,63 @@ func (p *Provider) firstRow(ctx context.Context, objectType string, q url.Values
 	if len(res.rows) == 0 {
 		return "", false, true
 	}
-	var row struct {
-		ID json.RawMessage `json:"id"`
-	}
-	if json.Unmarshal(res.rows[0], &row) != nil || len(row.ID) == 0 {
+	if id = rowIdentity(res.rows[0]); id == "" {
 		return "", false, false
 	}
-	return string(row.ID), false, true
+	return id, false, true
+}
+
+// rowIdentity is what tells a row apart for the check: its id, as JSON, or,
+// on an endpoint whose rows have none, the properties that stay put (rowKeys)
+// it carries, each after a NUL. "" is a row that has none of them, or isn't a
+// JSON object. Two reads of one shape (firstRow's) give one row one identity;
+// reads of different shapes are compared with sameRow.
+func rowIdentity(raw json.RawMessage) string {
+	var row map[string]json.RawMessage
+	if json.Unmarshal(raw, &row) != nil {
+		return ""
+	}
+	if id := row["id"]; len(id) > 0 && string(id) != "null" {
+		return string(id)
+	}
+	var keys strings.Builder
+	for _, k := range rowKeys {
+		if v := row[k]; len(v) > 0 && string(v) != "null" {
+			keys.WriteString("\x00" + k + "=" + string(v))
+		}
+	}
+	return keys.String()
+}
+
+// rowKeys are the properties that tell apart rows with no id (rowIdentity):
+// package, as installed plugins have, and name, as the background queues and
+// workers have, whose other properties count jobs and change as they run.
+var rowKeys = []string{"package", "name"}
+
+// sameRow is whether identities a and b (rowIdentity) are of one row: by id,
+// or, for rows with none, by the first of rowKeys both carry, as a row read
+// brief, projected or whole may carry different ones.
+func sameRow(a, b string) bool {
+	if !strings.HasPrefix(a, "\x00") || !strings.HasPrefix(b, "\x00") {
+		return a != "" && a == b
+	}
+	keysOf := func(s string) map[string]string {
+		m := map[string]string{}
+		for _, kv := range strings.Split(s[1:], "\x00") {
+			k, v, _ := strings.Cut(kv, "=")
+			m[k] = v
+		}
+		return m
+	}
+	ka, kb := keysOf(a), keysOf(b)
+	for _, k := range rowKeys {
+		va, inA := ka[k]
+		vb, inB := kb[k]
+		if inA && inB {
+			return va == vb
+		}
+	}
+	return false
 }
 
 // badRequestNaming reports whether err is a 400, and whether its body names
@@ -723,7 +792,52 @@ func (p *Provider) rowsExist(ctx context.Context, objectType string) verdict {
 // judge by. The negation is sent alone instead. NetBox builds it from the
 // same filter, so applied, it refuses those values too, naming itself;
 // answered, it is ignored, and would have listed every row.
+//
+// A long negation is asked in parts (negationParts), until one's positive
+// form matches a row.
 func (p *Provider) negationVerdict(ctx context.Context, objectType, key, positive string, values []string) verdict {
+	for _, part := range negationParts(key, positive, values) {
+		if v := p.negationPartVerdict(ctx, objectType, key, positive, part); v != verdictOpen {
+			return v
+		}
+	}
+	return verdictOpen
+}
+
+// negationProbeFloor is the request length, in bytes of query, a negation is
+// always asked whole within (negationParts): far below the request line any
+// front end NetBox runs behind takes.
+const negationProbeFloor = 2048
+
+// negationParts splits a negation's values into the parts it is asked with,
+// each sent beside its positive form, which doubles its length: no longer,
+// together, than the negation alone with every value, as the listing sends it,
+// or negationProbeFloor. A probe longer than the listing could be refused as
+// too long where the listing isn't, leaving a negation NetBox ignores
+// unchecked. A value too long to share a part is one of its own, and is still
+// sent doubled: a front end that refuses it leaves the answer unknown, and
+// the filter sent unchecked, but one that takes it gives an answer.
+func negationParts(key, positive string, values []string) [][]string {
+	budget := max(len(url.Values{key: values}.Encode()), negationProbeFloor)
+	var parts [][]string
+	var part []string
+	size := 0
+	for _, v := range values {
+		n := len(url.Values{positive: {v}, key: {v}}.Encode()) + 1 // and its &
+		if len(part) > 0 && size+n > budget {
+			parts = append(parts, part)
+			part, size = nil, 0
+		}
+		part = append(part, v)
+		size += n
+	}
+	return append(parts, part)
+}
+
+// negationPartVerdict is negationVerdict's answer for one part of the values
+// (negationParts): verdictOpen when no row matches its positive form, and the
+// next part is asked.
+func (p *Provider) negationPartVerdict(ctx context.Context, objectType, key, positive string, values []string) verdict {
 	first, refused, ok := p.firstRow(ctx, objectType, url.Values{positive: values}, positive)
 	switch {
 	case refused:
@@ -784,7 +898,7 @@ func (p *Provider) negationVerdict(ctx context.Context, objectType, key, positiv
 func (p *Provider) exactNegationVerdict(ctx context.Context, objectType, key, positive string, values []string, kept string) verdict {
 	row, held, text, ok := p.heldText(ctx, objectType, positive, url.Values{positive: values})
 	switch {
-	case !ok || row != kept:
+	case !ok || !sameRow(row, kept):
 		return verdictUnknown
 	case !text || held == "" || slices.Contains(values, held):
 		return verdictIgnored
@@ -795,9 +909,9 @@ func (p *Provider) exactNegationVerdict(ctx context.Context, objectType, key, po
 		return verdictUnknown
 	case invalid:
 		return verdictApplied
-	case id != row:
+	case !sameRow(id, row):
 		again, refused, ok := p.firstRow(ctx, objectType, url.Values{positive: {held}}, positive)
-		if !ok || refused || again != row {
+		if !ok || refused || !sameRow(again, row) {
 			return verdictUnknown
 		}
 		return verdictApplied
@@ -805,14 +919,16 @@ func (p *Provider) exactNegationVerdict(ctx context.Context, objectType, key, po
 	return verdictIgnored
 }
 
-// heldText is the id of the first row q matches on objectType, read as
-// firstRow reads it, and the text it holds in field, read from custom_fields
-// for a custom field (cf_). text is false when it holds none there: a number,
-// an object, null, or no such property. The row is read projected to field
-// (?fields=): NetBox answers one naming no property with an empty object, and
-// an older one ignores it and serializes the whole row. One that refuses it
-// (projectionRejected), as NetBox fails a name that looks like a relation it
-// can't find, is read again whole. ok is false when no row could be read.
+// heldText is the identity of the first row q matches on objectType, read as
+// firstRow reads it (rowIdentity), and the text it holds in field, read from
+// custom_fields for a custom field (cf_). text is false when it holds none
+// there: a number, an object, null, or no such property. The row is read
+// projected to field (?fields=): NetBox answers one naming no property with an
+// empty object, and an older one ignores it and serializes the whole row. One
+// that refuses it (projectionRejected), as NetBox fails a name that looks like
+// a relation it can't find, is read again whole, as is a row with no id the
+// projection leaves nothing to tell apart by (rowKeys). ok is false when no
+// row could be read.
 func (p *Provider) heldText(ctx context.Context, objectType, field string, q url.Values) (id, held string, text, ok bool) {
 	prop, cf := field, ""
 	if name, isCF := strings.CutPrefix(field, "cf_"); isCF {
@@ -824,6 +940,12 @@ func (p *Provider) heldText(ctx context.Context, objectType, field string, q url
 		q.Del(fieldsParam)
 		res, err = p.fetchList(ctx, objectType, q, 1, true)
 	}
+	if err == nil && len(res.rows) > 0 && q.Has(fieldsParam) && rowIdentity(res.rows[0]) == "" {
+		// A row with no id, projected to field, has nothing left to tell it
+		// apart by (rowKeys): it is read whole.
+		q.Del(fieldsParam)
+		res, err = p.fetchList(ctx, objectType, q, 1, true)
+	}
 	if err != nil || len(res.rows) == 0 {
 		return "", "", false, false
 	}
@@ -831,7 +953,7 @@ func (p *Provider) heldText(ctx context.Context, objectType, field string, q url
 	if json.Unmarshal(res.rows[0], &row) != nil {
 		return "", "", false, false
 	}
-	id = string(row["id"])
+	id = rowIdentity(res.rows[0])
 	raw := row[prop]
 	if cf != "" {
 		var cfs map[string]json.RawMessage

@@ -181,6 +181,21 @@ func TestResource_Query_OtherQueryErrorsAreBadRequests(t *testing.T) {
 	}
 }
 
+// An object type of slashes alone names none, as an empty one doesn't: the
+// request is refused as missing it, and nothing is asked of the provider.
+func TestResource_Query_SlashesAloneAreNoObjectType(t *testing.T) {
+	fp := &fakeProvider{}
+	d := newTestDatasource(fp)
+	rec := httptest.NewRecorder()
+	d.newRouter().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/query", strings.NewReader(`{"objectType":"/"}`)))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "objectType is required") {
+		t.Errorf("status = %d, body = %q; want 400 objectType is required", rec.Code, rec.Body.String())
+	}
+	if fp.querySpec.ObjectType != "" {
+		t.Errorf("the provider was asked for %q", fp.querySpec.ObjectType)
+	}
+}
+
 func TestResource_Query_MapsAPIError(t *testing.T) {
 	fp := &fakeProvider{queryErr: &netbox.APIError{Status: 500, Body: `{"exception":"QuerySetNotOrdered"}`}}
 	d := newTestDatasource(fp)

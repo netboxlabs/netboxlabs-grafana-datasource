@@ -513,14 +513,15 @@ func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provide
 	if n := len(q[idParam]); n > maxFilterIDs {
 		return nil, &tooManyIDsError{ids: n}
 	}
-	// A custom-field filter is asked about now, before a nested column waits on
-	// the schema below, so that wait doesn't also spend the time NetBox has to
-	// answer it (askCustomFields). checkFilters waits on the question. Rows
-	// that contradict each other are refused before anything is asked.
+	// A custom-field filter, and a named one the schema read before doesn't
+	// declare, is asked about now, before a nested column waits on the schema
+	// below, so that wait doesn't also spend the time NetBox has to answer it
+	// (askAhead). checkFilters waits on the question. Rows that contradict
+	// each other are refused before anything is asked.
 	if err := emptyFamilyConflict(spec.ObjectType, spec.Filters); err != nil {
 		return nil, err
 	}
-	asked := p.askCustomFields(ctx, spec.ObjectType, spec.Filters)
+	asked := p.askAhead(ctx, spec.ObjectType, spec.Filters)
 
 	// The properties of the selection NetBox can serialize — everything the
 	// caller asked for except the columns computed below. Both the projection

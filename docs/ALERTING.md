@@ -66,7 +66,9 @@ missing-series):
   and reads back as `0s`) — once firing, the instance stays firing this long
   after the condition last held. A condition that toggles inside that window
   does not resolve and page again. It applies only to an instance that is
-  still **evaluated** — one whose row comes back with the condition false.
+  still **evaluated** — one whose row comes back with the condition false —
+  and, when a result has no rows and **Alert state if no data** is
+  **Normal**, to every instance at once.
 - **Missing series** (`missing_series_evals_to_resolve` in a provisioning
   file, `missingSeriesEvalsToResolve` on the HTTP API — the *reverse*
   asymmetry, and again the wrong one is dropped silently) — how many

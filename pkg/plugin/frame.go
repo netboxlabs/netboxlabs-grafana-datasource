@@ -675,17 +675,17 @@ func buildAlertFrame(objectType string, res *provider.Result, valueField string)
 var errNotANumber = errors.New("not a number")
 
 // alertValue reads one row's value for an alert instance. ok is false when the
-// row has none: null, absent, or blank text. A boolean is 1 or 0. Text must
-// parse as a finite number, as NetBox's decimals do ("12.50"); anything else,
-// an object or "n/a", is errNotANumber.
+// row has none: null, absent, or blank text. A boolean is 1 or 0. A number,
+// or text that parses as one as NetBox's decimals do ("12.50"), must be
+// finite; anything else, NaN, an object or "n/a", is errNotANumber.
 func alertValue(v interface{}) (float64, bool, error) {
 	switch x := v.(type) {
 	case nil:
 		return 0, false, nil
 	case float64:
-		return x, true, nil
+		return finiteNumber(x)
 	case float32:
-		return float64(x), true, nil
+		return finiteNumber(float64(x))
 	case int:
 		return float64(x), true, nil
 	case int64:
@@ -708,10 +708,18 @@ func alertValue(v interface{}) (float64, bool, error) {
 	}
 }
 
-// finite parses s as a number an alert can compare: not NaN, not infinite.
+// finite parses s as a number an alert can compare (finiteNumber).
 func finite(s string) (float64, bool, error) {
 	n, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+	if err != nil {
+		return 0, false, errNotANumber
+	}
+	return finiteNumber(n)
+}
+
+// finiteNumber is n when an alert can compare it: not NaN, not infinite.
+func finiteNumber(n float64) (float64, bool, error) {
+	if math.IsNaN(n) || math.IsInf(n, 0) {
 		return 0, false, errNotANumber
 	}
 	return n, true, nil

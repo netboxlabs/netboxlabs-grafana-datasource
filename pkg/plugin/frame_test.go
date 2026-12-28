@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -537,6 +538,9 @@ func TestBuildAlertFrame_AValueThatIsntANumberIsRefused(t *testing.T) {
 		"text":     "n/a",
 		"object":   map[string]interface{}{"value": "active", "label": "Active"},
 		"infinity": "Inf",
+		"NaN":      math.NaN(),
+		"+Inf":     math.Inf(1),
+		"float32":  float32(math.Inf(-1)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			res := &provider.Result{

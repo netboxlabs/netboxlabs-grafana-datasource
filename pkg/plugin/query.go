@@ -467,8 +467,15 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, c consumer)
 		}
 		applyJoinKeys(res, qm.JoinKeys)
 		rewriteLinks(res, d.provider.BaseURL(), d.cfg.PublicURL)
-		frame := buildAlertFrame(qm.ObjectType, res, qm.ValueField)
+		frame, err := buildAlertFrame(qm.ObjectType, res, qm.ValueField)
+		if err != nil {
+			return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+		}
 		frame.RefID = q.RefID
+		// For the editor's preview and a dashboard: what the result says about
+		// itself, such as a sort the server couldn't apply. Alert evaluation
+		// reads no notices, which is why the refusal above runs first.
+		frame.Meta.Notices = append(frame.Meta.Notices, resultNotices(res, qm.Limit, nounObjects)...)
 		return backend.DataResponse{Frames: data.Frames{frame}}
 	}
 
@@ -519,8 +526,8 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, c consumer)
 	// serves alert evaluation too, and alert evaluation drops meta.notices — the
 	// notices appended below are invisible to a rule. A capped or degraded result
 	// therefore has to fail here exactly as it does on the alertTable branch, or a
-	// row whose utilization was never measured evaluates as 0% (buildAlertFrame
-	// coerces a missing value) and a "utilization > 90" rule silently stops firing.
+	// row whose utilization was never measured reaches the rule blank and a
+	// "utilization > 90" rule silently stops firing for it.
 	//
 	// resultRefusal runs the same three checks, in the same order, as the
 	// alertTable branch.

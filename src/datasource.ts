@@ -60,6 +60,9 @@ export function scopeFormat(value: unknown): string {
 export class DataSource extends DataSourceWithBackend<NetBoxQuery, NetBoxDataSourceOptions> {
   constructor(instanceSettings: DataSourceInstanceSettings<NetBoxDataSourceOptions>) {
     super(instanceSettings);
+    // Grafana sets this itself from 13.1; 12.3 to 13.0 never do, and the query
+    // editor reads the settings from here to know what it may offer.
+    this.datasourceInstanceSettings = instanceSettings;
 
     // Query-driven dashboard variables (device/site/role/tenant dropdowns).
     this.variables = new NetBoxVariableSupport(this);

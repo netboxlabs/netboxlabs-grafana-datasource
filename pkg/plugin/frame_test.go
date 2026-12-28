@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -403,7 +404,10 @@ func TestBuildAlertFrame_NumericLongType(t *testing.T) {
 		Columns: []string{"name", "site"},
 		Rows:    []map[string]interface{}{{"name": "leaf1", "site": "dc1"}},
 	}
-	f := buildAlertFrame("dcim/devices", res, "")
+	f, err := buildAlertFrame("dcim/devices", res, "")
+	if err != nil {
+		t.Fatalf("buildAlertFrame: %v", err)
+	}
 
 	// Grafana's server-side expression engine (Reduce/Threshold) rejects an
 	// untyped multi-row string+numeric frame ("input data must be a wide series
@@ -428,7 +432,10 @@ func TestBuildAlertFrame_ConstantValue(t *testing.T) {
 			{"name": "rtr1", "site": "dc2", "role": nil}, // nil label -> ""
 		},
 	}
-	f := buildAlertFrame("dcim/devices", res, "")
+	f, err := buildAlertFrame("dcim/devices", res, "")
+	if err != nil {
+		t.Fatalf("buildAlertFrame: %v", err)
+	}
 
 	if f.Name != "netbox_devices" {
 		t.Errorf("frame name = %q, want netbox_devices", f.Name)
@@ -459,11 +466,14 @@ func TestBuildAlertFrame_ValueField(t *testing.T) {
 		Columns: []string{"prefix", "site", "utilization"},
 		Rows: []map[string]interface{}{
 			{"prefix": "10.0.0.0/24", "site": "dc1", "utilization": 87.5},
-			{"prefix": "10.0.1.0/24", "site": "dc1", "utilization": "42"},  // numeric string parses
-			{"prefix": "10.0.2.0/24", "site": "dc2", "utilization": "n/a"}, // unparseable -> 0
+			{"prefix": "10.0.1.0/24", "site": "dc1", "utilization": "42"}, // numeric string parses
+			{"prefix": "10.0.2.0/24", "site": "dc2", "utilization": true}, // a boolean is 1
 		},
 	}
-	f := buildAlertFrame("ipam/prefixes", res, "utilization")
+	f, err := buildAlertFrame("ipam/prefixes", res, "utilization")
+	if err != nil {
+		t.Fatalf("buildAlertFrame: %v", err)
+	}
 
 	if len(f.Fields) != 3 {
 		t.Fatalf("fields = %d, want 3 (prefix, site, value)", len(f.Fields))
@@ -471,11 +481,88 @@ func TestBuildAlertFrame_ValueField(t *testing.T) {
 	if f.Fields[0].Name != "prefix" || f.Fields[1].Name != "site" || f.Fields[2].Name != "value" {
 		t.Fatalf("field names = %q,%q,%q", f.Fields[0].Name, f.Fields[1].Name, f.Fields[2].Name)
 	}
-	want := []float64{87.5, 42, 0}
+	want := []float64{87.5, 42, 1}
 	for i, w := range want {
 		if got := f.Fields[2].At(i).(float64); got != w {
 			t.Errorf("value[%d] = %v, want %v", i, got, w)
 		}
+	}
+}
+
+// A row with no value has nothing to compare, and evaluating it as 0 made a
+// rule testing zero, or anything below a threshold, fire for every row that was
+// simply never filled in: a device type with no weight, a prefix nobody set a
+// custom field on. It is left out, so it raises no instance.
+func TestBuildAlertFrame_RowWithoutAValueIsLeftOut(t *testing.T) {
+	res := &provider.Result{
+		Columns: []string{"model", "weight"},
+		Rows: []map[string]interface{}{
+			{"model": "a", "weight": 3.5},
+			{"model": "b", "weight": nil},
+			{"model": "c"},
+			{"model": "d", "weight": "  "},
+			{"model": "e", "weight": 0.0},
+		},
+	}
+	f, err := buildAlertFrame("dcim/device-types", res, "weight")
+	if err != nil {
+		t.Fatalf("buildAlertFrame: %v", err)
+	}
+	if n := f.Rows(); n != 2 {
+		t.Fatalf("rows = %d, want 2: a and e have a value, b, c and d have none", n)
+	}
+	for i, want := range []struct {
+		model string
+		value float64
+	}{{"a", 3.5}, {"e", 0}} {
+		if got := f.Fields[0].At(i).(string); got != want.model {
+			t.Errorf("model[%d] = %q, want %q", i, got, want.model)
+		}
+		if got := f.Fields[1].At(i).(float64); got != want.value {
+			t.Errorf("value[%d] = %v, want %v", i, got, want.value)
+		}
+	}
+	var said bool
+	for _, n := range f.Meta.Notices {
+		said = said || strings.Contains(n.Text, "3 of 5")
+	}
+	if !said {
+		t.Errorf("notices = %+v, want one saying 3 of 5 rows were left out", f.Meta.Notices)
+	}
+}
+
+// A value that is there but isn't a number is a rule pointed at the wrong
+// field. Evaluating it as 0 hid that behind a rule that looked healthy.
+func TestBuildAlertFrame_AValueThatIsntANumberIsRefused(t *testing.T) {
+	for name, v := range map[string]interface{}{
+		"text":     "n/a",
+		"object":   map[string]interface{}{"value": "active", "label": "Active"},
+		"infinity": "Inf",
+		"NaN":      math.NaN(),
+		"+Inf":     math.Inf(1),
+		"float32":  float32(math.Inf(-1)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := &provider.Result{
+				Columns: []string{"name", "status"},
+				Rows: []map[string]interface{}{
+					{"name": "leaf1", "status": 1.0},
+					{"name": "leaf2", "status": v},
+				},
+			}
+			_, err := buildAlertFrame("dcim/devices", res, "status")
+			if err == nil {
+				t.Fatal("a value that isn't a number must refuse the query")
+			}
+			if !strings.Contains(err.Error(), `value field "status"`) {
+				t.Errorf("error = %q, want it to name the value field", err)
+			}
+			// With most rows numeric, the count is how the reader finds the few
+			// that aren't.
+			if !strings.Contains(err.Error(), "1 of 2 rows") {
+				t.Errorf("error = %q, want it to say how many rows hold one", err)
+			}
+		})
 	}
 }
 

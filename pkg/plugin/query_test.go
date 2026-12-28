@@ -649,7 +649,7 @@ func TestQuery_AlertTable_CapSaysLowerTheLimit(t *testing.T) {
 		JSON:  []byte(`{"queryType":"objects","objectType":"ipam/prefixes","alertTable":true,"valueField":"utilization","limit":1000}`),
 	}, consumerAlert)
 	if resp.Error == nil {
-		t.Fatal("a capped alertTable query must error: the blank rows evaluate as 0, not as absent")
+		t.Fatal("a capped alertTable query must error: the unmeasured rows would reach the rule without their values")
 	}
 	if !strings.Contains(resp.Error.Error(), "Lower the row limit to 150") {
 		t.Errorf("error %q must tell the user which limit to use", resp.Error.Error())

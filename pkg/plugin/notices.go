@@ -39,6 +39,34 @@ const (
 	nounScope = "addresses in the scope"
 )
 
+// foldNotices leaves each frame with one notice per severity, holding every
+// text of that severity in the order it was written, joined by a space (the
+// texts are sentences). Grafana's panel header keeps one notice per severity,
+// the last it reads, so a second info note replaced the first for anyone
+// reading the panel: a sort the server couldn't apply was said in the editor
+// and nowhere a viewer could see it. Severities keep the order they first
+// appear in. No notice here carries a link or an inspect tab, which a fold
+// would have to choose between.
+func foldNotices(frames data.Frames) {
+	for _, f := range frames {
+		if f == nil || f.Meta == nil || len(f.Meta.Notices) < 2 {
+			continue
+		}
+		var folded []data.Notice
+		at := map[data.NoticeSeverity]int{}
+		for _, n := range f.Meta.Notices {
+			i, seen := at[n.Severity]
+			if !seen {
+				at[n.Severity] = len(folded)
+				folded = append(folded, n)
+				continue
+			}
+			folded[i].Text += " " + n.Text
+		}
+		f.Meta.Notices = folded
+	}
+}
+
 // resultNotices describes how a result relates to the truth:
 //   - a WARNING notice per provider-reported degradation (Result.Warnings):
 //     columns the user asked for are blank because a lookup failed, not because
@@ -56,7 +84,8 @@ const (
 //     was silently reduced. Here the user's explicit intent was overridden,
 //     which does deserve a warning.
 //
-// All three coexist on one frame; none suppresses another.
+// All of them coexist on one frame; none suppresses another. QueryData then
+// folds them into one notice per severity (see foldNotices).
 //
 // noun names what Total counts for this query type (nounObjects / nounIPs).
 func resultNotices(res *provider.Result, requestedLimit int, noun string) []data.Notice {
@@ -219,9 +248,9 @@ func capNoticeText(c *provider.Cap) string {
 // the remedy is to LOWER THE LIMIT, and the message names the number to lower it
 // to. That is the same shape truncationError uses, for the same reason.
 //
-// The error is not optional. buildAlertFrame coerces a missing value to 0, so an
-// unmeasured prefix does not merely drop out of the rule, it evaluates as 0%
-// utilized: a threshold rule watching for >90% would report those rows as fine.
+// The error is not optional. An unmeasured prefix reaches the rule without its
+// value, left out of an alert table and blank in a plain one, so a threshold
+// rule watching for >90% would say nothing about those rows.
 // Returns "" when nothing was capped.
 func capError(who consumer, res *provider.Result) string {
 	c := capInfo(res)

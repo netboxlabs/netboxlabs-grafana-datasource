@@ -138,7 +138,7 @@ func TestTranslate_RefusesFilterNetBoxLacks(t *testing.T) {
 		{prefixes, provider.Filter{Field: "_children", Value: "3"}, "children"},
 	} {
 		u := c.s.refusal(t, c.f)
-		want := fmt.Sprintf("NetBox has no %s filter on %s, so a dashboard filtering on it would return every row in NetBox mode; filter on %s instead",
+		want := fmt.Sprintf("NetBox has no %s filter on %s, and this mode takes only NetBox's; filter on %s instead",
 			c.f.Field, c.s.objectType, c.instead)
 		if u.Reason != want {
 			t.Errorf("reason = %q,\nwant %q", u.Reason, want)
@@ -163,7 +163,7 @@ func TestTranslate_RefusesLookupNetBoxLacks(t *testing.T) {
 		{provider.Filter{Field: "id", Operator: "nic", Value: "1"}, "id__nic"},
 	} {
 		u := devices.refusal(t, c.f)
-		want := fmt.Sprintf("NetBox has no %s filter on dcim/devices, so a dashboard filtering on it would return every row in NetBox mode; use another of NetBox's lookups on %s",
+		want := fmt.Sprintf("NetBox has no %s filter on dcim/devices, and this mode takes only NetBox's; use another of NetBox's lookups on %s",
 			c.name, c.f.Field)
 		if u.Reason != want {
 			t.Errorf("reason = %q,\nwant %q", u.Reason, want)
@@ -183,7 +183,7 @@ func TestTranslate_NamesOnlyAnAlternativeTheReplicaTakes(t *testing.T) {
 		{Field: "region", Operator: "ic", Value: "eu"},
 	} {
 		u := devices.refusal(t, f)
-		want := fmt.Sprintf("NetBox has no %s filter on dcim/devices, so a dashboard filtering on it would return every row in NetBox mode; remove it, or choose a filter the editor offers",
+		want := fmt.Sprintf("NetBox has no %s filter on dcim/devices, and this mode takes only NetBox's; remove it, or choose a filter the editor offers",
 			netboxName(f))
 		if u.Reason != want {
 			t.Errorf("%+v: reason = %q,\nwant %q", f, u.Reason, want)
@@ -197,7 +197,7 @@ func TestTranslate_NamesOnlyAnAlternativeTheReplicaTakes(t *testing.T) {
 func TestTranslate_NoOtherLookupToPointAt(t *testing.T) {
 	for _, f := range []provider.Filter{{Field: "enabled", Operator: "ic", Value: "t"}, {Field: "enabled", Operator: "n", Value: "true"}} {
 		u := vocabInterfaces().refusal(t, f)
-		want := fmt.Sprintf("NetBox has no %s filter on dcim/interfaces, so a dashboard filtering on it would return every row in NetBox mode; remove it, or choose a filter the editor offers",
+		want := fmt.Sprintf("NetBox has no %s filter on dcim/interfaces, and this mode takes only NetBox's; remove it, or choose a filter the editor offers",
 			netboxName(f))
 		if u.Reason != want {
 			t.Errorf("%+v: reason = %q,\nwant %q", f, u.Reason, want)

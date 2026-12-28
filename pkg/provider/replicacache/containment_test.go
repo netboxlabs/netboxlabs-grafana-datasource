@@ -326,7 +326,7 @@ func TestContains_RefusedOnAggregates(t *testing.T) {
 	f.schema.FilterLimits = map[string]fakeFilterLimit{"contains": {MaxValues: fakeContainsMaxValues}}
 	p := newTestProvider(t, f)
 	u := relatedRefusal(t, p, "ipam/aggregates", provider.Filter{Field: "contains", Value: "10.0.0.1"})
-	want := "NetBox has no contains filter on ipam/aggregates, so a dashboard filtering on it would return every row in NetBox mode; remove it, or choose a filter the editor offers"
+	want := "NetBox has no contains filter on ipam/aggregates, and this mode takes only NetBox's; remove it, or choose a filter the editor offers"
 	if u.Reason != want || u.Field != "contains" {
 		t.Errorf("refusal %s: %q,\nwant %q", u.Field, u.Reason, want)
 	}

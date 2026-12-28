@@ -166,9 +166,10 @@ and NetBox's meaning — and the replica can answer it; otherwise it is refused
 with a message saying why. What NetBox has is read from its own filtersets
 (NetBox 4.4 and 4.6, the union of the two: a filter only 4.6 has, such as
 `face` _not_, is honoured here on a replica of NetBox 4.4, although NetBox 4.4
-itself ignores it and returns every row). It matters because NetBox ignores a
-filter it does not have and returns every row: a filter only this mode
-understood would make a dashboard right here and silently wrong in NetBox mode.
+itself ignores it, and NetBox mode on 4.4 refuses it). It matters because
+NetBox ignores a filter it does not have, and NetBox mode refuses one: a filter
+only this mode understood would make a dashboard work here and fail in NetBox
+mode.
 A refusal names NetBox's filter where it has one: a device has `rack_id`, not
 `rack`; NetBox's `site` already compares the slug, so there is no `site_slug`;
 a prefix's `children` is the count the replica stores as `_children`.
@@ -595,7 +596,7 @@ mode on the same data:
 - **A filter only a newer NetBox has** is honoured whichever NetBox the replica
   mirrors, the filters being the union of the NetBox versions they were read
   from. NetBox 4.4 ignores 4.6-only filters such as `face` _not_, or _is empty_
-  on `airflow` and `face`, and returns every row.
+  on `airflow` and `face`, so NetBox mode on 4.4 refuses them.
 - **A text search on a choice filter** (`status` _contains_ `act`) is a text
   match on the stored value. NetBox checks each value against the field's
   choices first and answers 400 for one that is not a choice; the replica cannot

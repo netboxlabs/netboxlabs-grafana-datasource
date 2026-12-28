@@ -41,7 +41,8 @@ export function VariableQueryEditor({ query, onChange, datasource }: Props) {
   // site_slug, cf_*, the <field>_value aliases — while the filters are the ones
   // NetBox has on the object type, and a device has `site` (which compares the
   // slug) but no `site_slug`. Filtering on a column that is not a filter fails
-  // in replica-cache mode, and in NetBox mode is ignored and returns every row.
+  // in either mode: NetBox would ignore it and return every row, so both
+  // refuse it.
   // QueryEditor has always used /filter-fields for its filter picker; this
   // editor reused the value list for both, so its filter picker offered
   // columns that cannot be filtered.

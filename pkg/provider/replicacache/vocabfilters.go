@@ -13,9 +13,9 @@ import (
 
 // A filter in replica-cache mode means what it means in NetBox mode, or is
 // refused saying why. NetBox ignores a filter it does not have and returns
-// every row, so a filter only this backend took (a text match on a related
-// name, a column NetBox has no filter for) made a dashboard right here and
-// silently wrong on switching modes. This file reads each filter as NetBox
+// every row, which NetBox mode refuses, so a filter only this backend took (a
+// text match on a related name, a column NetBox has no filter for) made a
+// dashboard right here and broken on switching modes. This file reads each filter as NetBox
 // would — by NetBox's own vocabulary for the model (vocab.go) — and puts it
 // in the replica's terms: the column NetBox reads, the operator that means
 // what NetBox's lookup means. What follows in the pipeline (comparisons.go,
@@ -268,7 +268,7 @@ func refused(f provider.Filter, reason string) ([]provider.Filter, bool, error) 
 // (a prefix's children). One NetBox applies through another relation (a
 // device's region) is no alternative: it is refused too.
 func (tr translation) lacks(name, field string) string {
-	reason := fmt.Sprintf("NetBox has no %s filter on %s, so a dashboard filtering on it would return every row in NetBox mode", name, tr.objectType())
+	reason := fmt.Sprintf("NetBox has no %s filter on %s, and this mode takes only NetBox's", name, tr.objectType())
 	base := field
 	if i := strings.LastIndex(field, "__"); i >= 0 && lookupSuffixes[field[i+2:]] {
 		base = field[:i]

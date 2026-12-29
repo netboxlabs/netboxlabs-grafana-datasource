@@ -939,9 +939,9 @@ describe('ip-enrichment source', () => {
 describe('query type change and filters', () => {
   // Filter rows are bound to a NetBox model: dcim/devices for objects and
   // topology, ipam/ip-addresses for a scope-sourced ip-enrichment query. Rows
-  // written for one model must not survive into the other — NetBox ignores an
-  // unknown filter parameter and returns everything, which for a scope is the
-  // whole address table under the limit, with no truncation to refuse.
+  // written for one model must not survive into the other: the query refuses a
+  // filter the other model doesn't take, and one both take (status, q) means
+  // something else there.
   async function pickQueryType(label: string) {
     const select = await screen.findByLabelText('Query type');
     fireEvent.focus(select);

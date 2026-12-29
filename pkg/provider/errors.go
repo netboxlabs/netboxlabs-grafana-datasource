@@ -35,6 +35,8 @@ const (
 	// upstream cannot order it.
 	ErrorKindNotOrderable ErrorKind = "not-orderable"
 	// ErrorKindInvalidBranch is a branch identifier the upstream does not know.
+	// BranchMissing says whether its branch list confirmed it has no such
+	// branch; unset, the branch may exist and its name couldn't be checked.
 	ErrorKindInvalidBranch ErrorKind = "invalid-branch"
 	// ErrorKindUnknownObjectType is the USER's input, not an upstream failure:
 	// an object type this instance does not report. It is separate from
@@ -79,6 +81,11 @@ const (
 	// value given (Filter, ObjectType): one it doesn't have, or a boolean one
 	// that can't read the value, where its answers couldn't say which.
 	ErrorKindIgnoredValue ErrorKind = "ignored-value"
+	// ErrorKindRefusedValue is a filter of the query whose value the upstream
+	// refused (400), naming the filter (Filter, ObjectType): an id of "abc", a
+	// site_id that isn't one. A 400 that names none of the query's filters, such
+	// as a proxy's page, is ErrorKindBadRequest.
+	ErrorKindRefusedValue ErrorKind = "refused-value"
 	// ErrorKindUpstream is any other identified upstream refusal. Status carries
 	// the code; there is nothing more specific to say.
 	ErrorKindUpstream ErrorKind = "upstream"
@@ -170,16 +177,20 @@ type UpstreamError struct {
 	Status int
 	// ObjectType is set for ErrorKindUnknownObjectType, the type the user asked
 	// for, and for ErrorKindUnknownFilter, ErrorKindNotAFilter,
-	// ErrorKindNotABoolean and ErrorKindIgnoredValue, the type the filter is
-	// on. Providers
-	// must bound it — it is free text from the query editor and lands in a
-	// toast.
+	// ErrorKindNotABoolean, ErrorKindIgnoredValue and ErrorKindRefusedValue, the
+	// type the filter is on. Providers must bound it — it is free text from the
+	// query editor and lands in a toast.
 	ObjectType string
 	// Filter is set only for ErrorKindUnknownFilter, ErrorKindNotAFilter,
-	// ErrorKindNotABoolean and ErrorKindIgnoredValue: the query parameter as it
-	// would have been sent (field, with __<operator> when there is one). It is
-	// free text from the query editor, so the plugin layer bounds it.
+	// ErrorKindNotABoolean, ErrorKindIgnoredValue and ErrorKindRefusedValue: the
+	// query parameter as it would have been sent (field, with __<operator> when
+	// there is one). It is free text from the query editor, so the plugin layer
+	// bounds it.
 	Filter string
+	// BranchMissing is set only for ErrorKindInvalidBranch, when the upstream's
+	// branch list, read after the refusal, has no such branch: the query is
+	// what has to change.
+	BranchMissing bool
 	// KnownTypes is set only for ErrorKindUnknownObjectType: how many types the
 	// instance does report, so the message can say how far off the input was.
 	KnownTypes int

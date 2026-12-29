@@ -37,6 +37,11 @@ type Client struct {
 	branchIDs       map[string]bool   // known schema ids
 	branchingAbsent bool
 	branchExpiry    time.Time
+	// branchReadAt is when the branch list was last read, branchFailedAt when
+	// a read last failed, and branchComplete whether the last read was of the
+	// whole list (branchMissing).
+	branchReadAt, branchFailedAt time.Time
+	branchComplete               bool
 }
 
 // NewClient builds a NetBox API client over the given HTTP client. base may
@@ -277,9 +282,10 @@ func (c *Client) getBytes(ctx context.Context, rawURL string) ([]byte, error) {
 		req.Header.Set("Authorization", authHeader(c.token))
 	}
 	req.Header.Set("Accept", "application/json")
+	var branch string
 	if ctx.Value(noBranchResolveKey{}) == nil {
 		// A resolved value of "" means the default (main) branch — send no header.
-		if _, branch := c.pinBranch(ctx); branch != "" {
+		if _, branch = c.pinBranch(ctx); branch != "" {
 			req.Header.Set("X-NetBox-Branch", branch)
 		}
 	}
@@ -301,9 +307,70 @@ func (c *Client) getBytes(ctx context.Context, rawURL string) ([]byte, error) {
 		return nil, fmt.Errorf("read body %s: %w", requestURL(rawURL), err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &APIError{Status: resp.StatusCode, URL: rawURL, Body: snippet(body)}
+		apiErr := &APIError{Status: resp.StatusCode, URL: rawURL, Body: snippet(body)}
+		if branch != "" && apiErr.invalidBranch() {
+			apiErr.BranchMissing = c.branchMissing(ctx, provider.BranchFromContext(ctx), branch)
+		}
+		return nil, apiErr
 	}
 	return body, nil
+}
+
+// branchRecheckAge is how old a branch list read may be and still say that a
+// branch NetBox refused is missing (branchMissing). Older, it is read again.
+const branchRecheckAge = 5 * time.Second
+
+// branchMissing reports whether a branch NetBox refused (raw, sent as sent)
+// is one NetBox doesn't have: the branch list names it neither as a branch
+// nor as a schema id. A list read before the refusal can't say: it may never
+// have been read (resolveBranch then sends a name as it is) or may predate the
+// branch. So it is read again, unless just read; the read is kept, so the
+// next query sends a branch made meanwhile by its schema id. A list that
+// can't be read says nothing.
+func (c *Client) branchMissing(ctx context.Context, raw, sent string) bool {
+	c.branchMu.Lock()
+	defer c.branchMu.Unlock()
+	if time.Since(c.branchReadAt) > branchRecheckAge {
+		// A read that just failed isn't tried again on each refusal, every
+		// branch's resolution waiting on it: after branchRetryTTL, as there.
+		if time.Since(c.branchFailedAt) < branchRetryTTL {
+			return false
+		}
+		names, ids, absent, complete, ok := c.fetchBranches(ctx)
+		if !ok {
+			c.branchReadFailed(ctx)
+			return false
+		}
+		c.keepBranches(names, ids, absent, complete)
+	}
+	// A list read in part may hold the branch in the part not read.
+	if c.branchingAbsent || !c.branchComplete {
+		return false
+	}
+	_, named := c.branchNames[raw]
+	return !named && !c.branchIDs[raw] && !c.branchIDs[sent]
+}
+
+// branchReadFailed records a branch list read that failed, unless the caller
+// left (ctx ended): that says nothing of NetBox. Neither branchMissing nor
+// resolveBranch reads the list again for branchRetryTTL, even should the cache
+// expire meanwhile. The caller holds branchMu.
+func (c *Client) branchReadFailed(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	c.branchFailedAt = time.Now()
+	if retry := c.branchFailedAt.Add(branchRetryTTL); c.branchExpiry.Before(retry) {
+		c.branchExpiry = retry
+	}
+}
+
+// keepBranches caches a branch list read for branchTTL. The caller holds
+// branchMu.
+func (c *Client) keepBranches(names map[string]string, ids map[string]bool, absent, complete bool) {
+	c.branchNames, c.branchIDs, c.branchingAbsent, c.branchComplete = names, ids, absent, complete
+	c.branchExpiry = time.Now().Add(branchTTL)
+	c.branchReadAt = time.Now()
 }
 
 // branchTTL bounds how long the branch name -> schema id map is cached.
@@ -340,10 +407,10 @@ func (c *Client) resolveBranch(ctx context.Context, value string) string {
 	c.branchMu.Lock()
 	defer c.branchMu.Unlock()
 	if c.branchNames == nil || time.Now().After(c.branchExpiry) {
-		if names, ids, absent, ok := c.fetchBranches(ctx); ok {
-			c.branchNames, c.branchIDs, c.branchingAbsent = names, ids, absent
-			c.branchExpiry = time.Now().Add(branchTTL)
+		if names, ids, absent, complete, ok := c.fetchBranches(ctx); ok {
+			c.keepBranches(names, ids, absent, complete)
 		} else {
+			c.branchReadFailed(ctx)
 			// Transient failure (timeout/5xx): keep any prior cache and retry
 			// soon rather than blocking resolution for the full branchTTL.
 			if c.branchNames == nil {
@@ -400,10 +467,15 @@ func (c *Client) pinBranch(ctx context.Context) (context.Context, string) {
 // and is flagged to skip resolution, so it does not recurse through
 // resolveBranch. absent reports an authoritative 404 (netbox-branching is not
 // installed); ok is false when the list could not be read, and the maps are
-// then empty and callers pass values through.
-func (c *Client) fetchBranches(ctx context.Context) (names map[string]string, ids map[string]bool, absent, ok bool) {
+// then empty and callers pass values through. complete is false when only part
+// of it may have been: past maxBranchPages, a page with no results (a {} or
+// null an envelope doesn't refuse), an entry that names no schema id, or fewer
+// entries than the last page counts, or no count.
+func (c *Client) fetchBranches(ctx context.Context) (names map[string]string, ids map[string]bool, absent, complete, ok bool) {
 	names = map[string]string{}
 	ids = map[string]bool{}
+	var skipped bool
+	read := 0
 	ctx = context.WithValue(ctx, noBranchResolveKey{}, struct{}{})
 	next := c.apiURL("plugins/branching/branches", url.Values{"limit": {"1000"}})
 	// Follow pagination so a name on a later page still resolves; the page cap
@@ -416,30 +488,37 @@ func (c *Client) fetchBranches(ctx context.Context) (names map[string]string, id
 			// report failure and let the caller retry soon.
 			var apiErr *APIError
 			if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
-				return names, ids, true, true
+				return names, ids, true, true, true
 			}
-			return names, ids, false, false
+			return names, ids, false, false, false
 		}
+		if page.Results == nil {
+			skipped = true
+		}
+		read += len(page.Results)
 		for _, raw := range page.Results {
 			var b struct {
 				Name     string `json:"name"`
 				SchemaID string `json:"schema_id"`
 			}
-			if json.Unmarshal(raw, &b) == nil && b.SchemaID != "" {
-				ids[b.SchemaID] = true
-				if b.Name != "" {
-					names[b.Name] = b.SchemaID
-				}
+			if json.Unmarshal(raw, &b) != nil || b.SchemaID == "" {
+				skipped = true
+				continue
+			}
+			ids[b.SchemaID] = true
+			if b.Name != "" {
+				names[b.Name] = b.SchemaID
 			}
 		}
 		if page.Next == nil {
-			break
+			counted := page.Count != nil && read >= *page.Count
+			return names, ids, false, !skipped && counted, true
 		}
 		if next, err = c.nextPageURL(next, *page.Next); err != nil {
-			return names, ids, false, false
+			return names, ids, false, false, false
 		}
 	}
-	return names, ids, false, true
+	return names, ids, false, false, true
 }
 
 // BranchingInstalled probes the netbox-branching branches endpoint to detect
@@ -478,6 +557,14 @@ type APIError struct {
 	Status int
 	URL    string
 	Body   string
+	// BranchMissing is set on a refused branch (invalidBranch) when the branch
+	// list, read after the refusal, has no such branch (branchMissing).
+	BranchMissing bool
+}
+
+// invalidBranch reports netbox-branching's 400 for a branch it doesn't take.
+func (e *APIError) invalidBranch() bool {
+	return e.Status == http.StatusBadRequest && strings.Contains(e.Body, "Invalid branch identifier")
 }
 
 // Error names the status and the request, through requestURL, and nothing
@@ -570,9 +657,11 @@ func (e *APIError) Classification() *provider.UpstreamError {
 	case 400:
 		// netbox-branching rejects an unknown branch with this exact 400. The
 		// Branch field accepts a branch name or schema id (names resolve to the
-		// schema id); a 400 here means neither matched a real branch.
-		if strings.Contains(e.Body, "Invalid branch identifier") {
+		// schema id); a 400 here means neither matched a branch the plugin knew
+		// of, and BranchMissing whether the branch list confirms there's none.
+		if e.invalidBranch() {
 			c.Kind = provider.ErrorKindInvalidBranch
+			c.BranchMissing = e.BranchMissing
 			return c
 		}
 		c.Kind = provider.ErrorKindBadRequest

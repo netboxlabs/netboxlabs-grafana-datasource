@@ -460,8 +460,14 @@ func (p *Provider) urlMap(ctx context.Context, rawURL string) (map[string]string
 	return out, nil
 }
 
-// Query executes an object query and returns flattened, joinable rows.
+// Query executes an object query and returns flattened, joinable rows. A value
+// NetBox refuses in one of its filters is the query's (refusedFilter).
 func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provider.Result, error) {
+	res, err := p.query(ctx, spec)
+	return res, refusedFilter(err, strings.Trim(spec.ObjectType, "/"), spec.Filters)
+}
+
+func (p *Provider) query(ctx context.Context, spec provider.QuerySpec) (*provider.Result, error) {
 	// One branch for every request and cache key this call makes (pinBranch).
 	ctx, branch := p.client.pinBranch(ctx)
 	// One schema budget for every schema wait this call makes: the nested

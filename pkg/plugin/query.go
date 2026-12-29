@@ -942,6 +942,9 @@ func queryErrorMessage(err error, viaProxy bool) string {
 		case provider.ErrorKindIgnoredValue:
 			return fmt.Sprintf("NetBox would ignore %q on %s with this value: it has no such filter, or reads it only as a single true or false. It would return the rows the filter was meant to leave out. Check the field name and the value.",
 				boundDetail(u.Filter), boundDetail(u.ObjectType))
+		case provider.ErrorKindRefusedValue:
+			return fmt.Sprintf("NetBox refused the value of %q on %s (HTTP 400). Check that filter's value and try again.",
+				boundDetail(u.Filter), boundDetail(u.ObjectType))
 		case provider.ErrorKindNotAFilter:
 			return fmt.Sprintf("%q isn't a filter on %s: it pages or shapes NetBox's answer instead of choosing addresses, and here it would cost the scope some. Remove it from the scope's filters.",
 				boundDetail(u.Filter), boundDetail(u.ObjectType))
@@ -1060,8 +1063,13 @@ func (d *Datasource) queryErrorResponse(err error) backend.DataResponse {
 // a NetBox 500, an unreachable host — stays StatusInternal, which is the honest
 // "our side broke, try again". A query that could never have worked as written
 // is a bad request, and saying otherwise tells the reader to retry something
-// only they can fix. object-types-unreadable is an annotation refusal, but of
-// a read that failed upstream, often in passing, so it is StatusInternal too.
+// only they can fix: one the plugin refuses, one NetBox refuses naming one of
+// the query's filters (an id of "abc"), or a branch NetBox's branch list says
+// it doesn't have. A 400 naming none (a proxy's page) may not be the query's,
+// so it stays StatusInternal, as does a refused branch the list couldn't
+// confirm missing: a real branch's name goes untranslated when the list
+// couldn't be read. object-types-unreadable is an annotation refusal, but of a
+// read that failed upstream, often in passing, so it is StatusInternal too.
 func queryErrorStatus(err error) backend.Status {
 	if u := provider.Classify(err); u != nil {
 		switch {
@@ -1069,7 +1077,8 @@ func queryErrorStatus(err error) backend.Status {
 			return backend.StatusInternal
 		case u.Kind == provider.ErrorKindUnknownObjectType, u.Kind == provider.ErrorKindAnnotation, u.Kind == provider.ErrorKindIDFilterIgnored,
 			u.Kind == provider.ErrorKindTooManyIDs, u.Kind == provider.ErrorKindUnknownFilter, u.Kind == provider.ErrorKindNotAFilter,
-			u.Kind == provider.ErrorKindNotABoolean, u.Kind == provider.ErrorKindIgnoredValue:
+			u.Kind == provider.ErrorKindNotABoolean, u.Kind == provider.ErrorKindIgnoredValue,
+			u.Kind == provider.ErrorKindRefusedValue, u.Kind == provider.ErrorKindInvalidBranch && u.BranchMissing:
 			return backend.StatusBadRequest
 		}
 	}

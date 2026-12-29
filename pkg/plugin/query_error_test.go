@@ -468,6 +468,54 @@ type classifiedErr struct{ u provider.UpstreamError }
 func (e classifiedErr) Error() string                           { return "classified" }
 func (e classifiedErr) Classification() *provider.UpstreamError { return &e.u }
 
+// A filter value NetBox refuses (an id of "abc"), and a branch NetBox doesn't
+// have by its branch list, are the query's to change, as the plugin's own
+// refusals are: a 400, not a failure of the datasource. A refused value names
+// its filter.
+func TestQueryError_NetBoxRefusalsAreBadRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"a value NetBox refuses", classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindRefusedValue, Status: 400, Filter: "id", ObjectType: "dcim/devices"}},
+			`NetBox refused the value of "id" on dcim/devices (HTTP 400). Check that filter's value and try again.`},
+		{"a branch NetBox doesn't have", &netbox.APIError{Status: 400, URL: "http://nb/api/dcim/devices/", Body: `{"detail":"Invalid branch identifier: nope-branch"}`, BranchMissing: true},
+			"NetBox didn't recognize that branch. Check the branch name or schema id against the branch list."},
+	} {
+		if got := queryErrorMessage(tc.err, false); got != tc.want {
+			t.Errorf("%s: message = %q, want %q", tc.name, got, tc.want)
+		}
+		if got := queryErrorStatus(tc.err); got != backend.StatusBadRequest {
+			t.Errorf("%s: status = %v, want bad request", tc.name, got)
+		}
+	}
+}
+
+// A 400 that names none of the query's filters may not be the query's: a
+// proxy's page keeps its message and stays the datasource's failure, and so
+// does a refused branch the branch list couldn't confirm missing, as a real
+// branch's name goes untranslated when the list couldn't be read.
+func TestQueryError_OtherNetBox400sStayInternal(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"a proxy's page", &netbox.APIError{Status: 400, URL: "http://nb/api/dcim/devices/", Body: "<html><body>Request Line is too large</body></html>"},
+			"NetBox rejected this query (HTTP 400). Check the filters and try again."},
+		{"a branch not known missing", &netbox.APIError{Status: 400, URL: "http://nb/api/dcim/devices/", Body: `{"detail":"Invalid branch identifier: nope-branch"}`},
+			"NetBox didn't recognize that branch. Check the branch name or schema id against the branch list."},
+	} {
+		if got := queryErrorMessage(tc.err, false); got != tc.want {
+			t.Errorf("%s: message = %q, want %q", tc.name, got, tc.want)
+		}
+		if got := queryErrorStatus(tc.err); got != backend.StatusInternal {
+			t.Errorf("%s: status = %v, want internal", tc.name, got)
+		}
+	}
+}
+
 // A long id list read in batches on an object type whose endpoint ignored the
 // id filter is the query's to change, not an outage: its own message, a 400.
 // It doesn't suggest fewer ids: a shorter list is read unbatched, unchecked,

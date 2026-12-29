@@ -250,10 +250,10 @@ export function QueryEditor({ query, onChange, onRunQuery, datasource }: Props) 
             const qt = v?.value ?? 'objects';
             // Filter rows are bound to a NetBox model: dcim/devices for objects
             // and topology, ipam/ip-addresses for a scope-sourced ip-enrichment
-            // query. Rows written for one must not survive into the other —
-            // NetBox ignores an unknown filter parameter and returns
-            // everything, which for a scope is the whole address table under
-            // the limit, with nothing to refuse. Objects ↔ topology keep theirs.
+            // query. Rows written for one must not survive into the other: the
+            // query refuses a filter the other model doesn't take, and one both
+            // take (status, q) means something else there. Objects ↔ topology
+            // keep theirs.
             const modelChanges = (qt === 'ip-enrichment') !== (queryType === 'ip-enrichment');
             update({
               queryType: qt,

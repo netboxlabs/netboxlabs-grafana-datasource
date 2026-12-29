@@ -1,10 +1,13 @@
 package replicacache
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -1627,5 +1630,206 @@ func TestFields_ConcurrentCallersShareOneNamesRead(t *testing.T) {
 	wg.Wait()
 	if n := f.countRequestsFor("dcim/devices"); n != 1 {
 		t.Errorf("read custom-field names %d times for one burst, want 1", n)
+	}
+}
+
+// A replica 400 isn't known to be the query's: the request may carry what the
+// plugin built, and a 400 that isn't the service's own {"error": …} may be a
+// proxy's. So it is a bad request of no one's, a 500 above, until Query finds
+// it names a column of the query's own filters (refusedFilter).
+func TestAPIErrorClassification_A400IsABadRequest(t *testing.T) {
+	for _, message := range []string{
+		"invalid filter value for id",
+		"cursor does not belong to this walk",
+		"limit 5000 exceeds the maximum page size of 1000",
+		"unknown column: tenant_group",
+		"", // a proxy's page: no {"error": …}
+	} {
+		e := &APIError{Status: 400, URL: "http://x/v1/dcim/devices?filter[id]__in=abc", Body: "{}", Message: message}
+		got := e.Classification()
+		if got.Kind != provider.ErrorKindBadRequest || got.Status != 400 {
+			t.Errorf("%q: classified %q (%d), want %q (400)", message, got.Kind, got.Status, provider.ErrorKindBadRequest)
+		}
+	}
+}
+
+// A 400 the replica answers over a column one of the query's filters put on the
+// request is that filter's, as NetBox mode answers a value NetBox refuses: a
+// value it can't read is a refused value naming the filter, and a column it
+// hasn't got (a catalogue read before the table was fed checks none) is a
+// filter it can't answer. Any other 400 stays a bad request: a column no filter
+// set, an operator the request didn't send there, or one the plugin builds
+// itself. The message is the provider's: neither the value nor the replica's
+// reason.
+func TestQuery_AReplica400OverAFiltersColumnIsTheQuerys(t *testing.T) {
+	for _, tc := range []struct {
+		message string
+		want    provider.ErrorKind
+		detail  string
+	}{
+		{"invalid filter value for site_id", provider.ErrorKindRefusedValue,
+			`Replica cache refused the value of "site_id" on dcim/devices (HTTP 400). Check that filter's value and try again.`},
+		{"invalid filter value for site_id: expected a whole number", provider.ErrorKindRefusedValue,
+			`Replica cache refused the value of "site_id" on dcim/devices (HTTP 400).`},
+		{"unknown column: site_id", provider.ErrorKindUnsupported, noSuchColumnReason},
+		{"operator ilike requires a text column: site_id is BIGINT", provider.ErrorKindBadRequest, ""}, // site_id went as eq
+		{"invalid filter value for id", provider.ErrorKindBadRequest, ""},
+		{"unknown column: tenant_group", provider.ErrorKindBadRequest, ""},
+		{"cursor does not belong to this walk", provider.ErrorKindBadRequest, ""},
+		{"invalid filter operator: regex", provider.ErrorKindBadRequest, ""},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			srv := httptest.NewServer(withSchema(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/v1/dcim/sites" { // site_id's check that the site exists
+					_, _ = w.Write([]byte(`{"count": 1, "results": [{"id": 4001, "name": "DC-1", "slug": "dc-1"}]}`))
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": tc.message})
+			}))
+			defer srv.Close()
+			p := New(srv.URL, "t", "nb", srv.Client())
+			_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices",
+				Filters: []provider.Filter{{Field: "site_id", Value: "4001"}}})
+			u := provider.Classify(err)
+			if u == nil || u.Kind != tc.want || u.Status != 400 {
+				t.Fatalf("classified %+v, want %q (400): %v", u, tc.want, err)
+			}
+			if !strings.Contains(u.Detail, tc.detail) {
+				t.Errorf("Detail %q, want it to say %q", u.Detail, tc.detail)
+			}
+			if tc.want != provider.ErrorKindBadRequest && (u.Filter != "site_id" || u.ObjectType != "dcim/devices") {
+				t.Errorf("names %q on %q, want site_id on dcim/devices", u.Filter, u.ObjectType)
+			}
+			for _, upstream := range []string{"4001", "whole number", "BIGINT"} {
+				if strings.Contains(u.Detail, upstream) || strings.Contains(err.Error(), upstream) {
+					t.Errorf("message carries %q: %q / %q", upstream, u.Detail, err)
+				}
+			}
+		})
+	}
+}
+
+// A replica 400 is a filter's only over a column the user wrote a filter on by
+// name, which the refused request filters on. A column the replica hasn't got
+// is then the user's; a value or an operator it refuses is the user's only
+// where what the request sent there is what the user's filters send as
+// written. A column the vocabulary chose, ids a name was resolved to, a bound
+// stepped from gte, an operator the plugin or its vocabulary chose, or an
+// address sent by host are the plugin's. Trimmed and merged values are still
+// the user's. Only the queried table's requests count, wherever the replica's
+// base URL is.
+func TestRefusedFilter_OnlyWhatTheUserWrote(t *testing.T) {
+	refusal := func(entity, query, message string) *APIError {
+		return &APIError{Status: 400, URL: "http://x/v1/" + entity + "?" + query, Message: message}
+	}
+	site := provider.Filter{Field: "site", Value: "dc-1"}
+	siteID := provider.Filter{Field: "site_id", Value: "4001"}
+	hasName := provider.Filter{Field: "name", Operator: "empty", Value: "false"}
+	nameIC := provider.Filter{Field: "name", Operator: "ic", Value: "core"}
+	mtu := provider.Filter{Field: "mtu", Value: "1500"}
+	mtuGTE := provider.Filter{Field: "mtu", Operator: "gte", Value: "1500"}
+	fs := func(f ...provider.Filter) []provider.Filter { return f }
+	for _, tc := range []struct {
+		name       string
+		err        *APIError
+		objectType string // the query's table, when not the one refused
+		written    []provider.Filter
+		want       provider.ErrorKind
+		filter     string
+	}{
+		{"a value as written", refusal("dcim/devices", "filter[site_id]__eq=4001", "invalid filter value for site_id"), "",
+			fs(siteID), provider.ErrorKindRefusedValue, "site_id"},
+		{"values trimmed and merged", refusal("dcim/interfaces", "filter[mtu]__in=1500,abc", "invalid filter value for mtu"), "",
+			fs(mtu, provider.Filter{Field: "mtu", Value: " abc"}), provider.ErrorKindRefusedValue, "mtu"},
+		{"a column the user wrote that the replica hasn't got", refusal("dcim/devices", "filter[site_id]__eq=4001", "unknown column: site_id"), "",
+			fs(siteID), provider.ErrorKindUnsupported, "site_id"},
+		{"the user's operator beside the plugin's", refusal("dcim/devices", "filter[name]__ilike=core&filter[name]__gt=", "operator ilike requires a text column: name is BIGINT"), "",
+			fs(nameIC, hasName), provider.ErrorKindUnsupported, "name"},
+		{"the refused operator's filter, beside equality", refusal("dcim/interfaces", "filter[mtu]__eq=1500&filter[mtu]__ilike=15", "operator ilike requires a text column: mtu is INTEGER"), "",
+			fs(mtu, provider.Filter{Field: "mtu", Operator: "ic", Value: "15"}), provider.ErrorKindUnsupported, "mtu"},
+		{"a base URL with its own /v1/", &APIError{Status: 400, URL: "http://gw/v1/replica/v1/dcim/devices?filter[site_id]__eq=4001", Message: "invalid filter value for site_id"}, "dcim/devices",
+			fs(siteID), provider.ErrorKindRefusedValue, "site_id"},
+
+		{"a column the vocabulary moved the filter onto", refusal("dcim/devices", "filter[_children]__eq=5", "invalid filter value for _children"), "",
+			fs(provider.Filter{Field: "children", Value: "5"}), provider.ErrorKindBadRequest, ""},
+		{"a column a resolved name put there", refusal("dcim/devices", "filter[site_id]__in=4001,4002", "unknown column: site_id"), "",
+			fs(site), provider.ErrorKindBadRequest, ""},
+		{"a column a resolved name put there, beside an empty row on it", refusal("dcim/devices", "filter[site_id]__in=4001,4002", "unknown column: site_id"), "",
+			fs(site, provider.Filter{Field: "site_id"}), provider.ErrorKindBadRequest, ""},
+		{"a column named by the row that sent it, not an empty one", refusal("dcim/devices", "filter[site_id]__eq=4001", "unknown column: site_id"), "",
+			fs(provider.Filter{Field: "site_id", Operator: "gt"}, siteID), provider.ErrorKindUnsupported, "site_id"},
+		{"has_primary_ip's columns", refusal("dcim/devices", "filter["+primaryIP6Column+"]__isnull=false", "unknown column: "+primaryIP6Column), "",
+			fs(provider.Filter{Field: "has_primary_ip", Value: "true"}), provider.ErrorKindBadRequest, ""},
+		{"a column the request doesn't filter on", refusal("dcim/devices", "expand=site&sort=site", "unknown column: site"), "",
+			fs(site), provider.ErrorKindBadRequest, ""},
+		{"a value written beside ids the plugin resolved", refusal("dcim/devices", "filter[site_id]__in=4001,4002", "invalid filter value for site_id"), "",
+			fs(siteID, site), provider.ErrorKindBadRequest, ""},
+		{"a bound the plugin stepped", refusal("dcim/interfaces", "filter[mtu]__gt=1499", "invalid filter value for mtu"), "",
+			fs(mtuGTE), provider.ErrorKindBadRequest, ""},
+		{"bounds the plugin stepped onto each other's values", refusal("dcim/interfaces", "filter[mtu]__gt=1499&filter[mtu]__lt=1500", "invalid filter value for mtu"), "",
+			fs(mtuGTE, provider.Filter{Field: "mtu", Operator: "lte", Value: "1499"}), provider.ErrorKindBadRequest, ""},
+		{"an operator the plugin chose", refusal("dcim/devices", "filter[name]__gt=", "operator gt requires a text column: name is BIGINT"), "",
+			fs(hasName), provider.ErrorKindBadRequest, ""},
+		{"the plugin's operator beside the user's", refusal("dcim/devices", "filter[name]__ilike=core&filter[name]__gt=", "operator gt requires a text column: name is BIGINT"), "",
+			fs(nameIC, hasName), provider.ErrorKindBadRequest, ""},
+		{"an operator the vocabulary chose for the user's value", refusal("dcim/devices", "filter[serial]__iexact=ABC", "operator iexact requires a text column: serial is BIGINT"), "",
+			fs(provider.Filter{Field: "serial", Value: "ABC"}), provider.ErrorKindBadRequest, ""},
+		{"an address the catalogue had sent by host", refusal("ipam/ip-addresses", "filter[address]__host=10.0.0.1", "invalid filter value for address"), "",
+			fs(provider.Filter{Field: "address", Value: "10.0.0.1"}), provider.ErrorKindBadRequest, ""},
+		{"another table's column", refusal("dcim/sites", "filter[site_id]__eq=4001", "invalid filter value for site_id"), "dcim/devices",
+			fs(siteID), provider.ErrorKindBadRequest, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objectType := cmp.Or(tc.objectType, tc.err.entity())
+			u := provider.Classify(refusedFilter(tc.err, objectType, tc.written))
+			if u.Kind != tc.want || u.Filter != tc.filter {
+				t.Errorf("classified %q naming %q, want %q naming %q", u.Kind, u.Filter, tc.want, tc.filter)
+			}
+			// An operator refused is named as the user wrote it on that filter,
+			// and a column by the row that sent it (equality, not the empty gt).
+			if strings.Contains(tc.err.Message, "operator ilike") && !strings.Contains(u.Detail, `operator "ic"`) {
+				t.Errorf("Detail %q, want it to name the ic filter", u.Detail)
+			}
+			if strings.HasSuffix(tc.name, "not an empty one") && !strings.Contains(u.Detail, `operator ""`) {
+				t.Errorf("Detail %q, want it to name the equality row", u.Detail)
+			}
+		})
+	}
+}
+
+// A related name's lookup reads the table it names, which for a tree's parent
+// is the queried table itself: its 400 is the lookup's, not the query's, even
+// over a column of the same name as one of the query's filters.
+func TestQuery_ALookupOnTheQueriedTableIsntTheQuerys(t *testing.T) {
+	f := newFakeService()
+	f.addLocations()
+	f.addReference("dcim/locations", "parent_id", "dcim/locations", "parent", "name", "slug")
+	var refused url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/dcim/locations" && refused == nil {
+			refused = r.URL.Query()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error": "invalid filter value for slug"}`))
+			return
+		}
+		f.handle(w, r)
+	}))
+	defer srv.Close()
+	p := New(srv.URL, "t", "nb", srv.Client())
+	_, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/locations",
+		Filters: []provider.Filter{{Field: "parent", Value: "dc"}, {Field: "slug", Value: "room"}}})
+	for k := range refused {
+		if strings.HasPrefix(k, "filter[parent_id]") {
+			t.Fatalf("the 400 went to the query's own read (%v), not the parent's lookup", refused)
+		}
+	}
+	if refused == nil {
+		t.Fatal("no request reached dcim/locations")
+	}
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindBadRequest {
+		t.Errorf("the parent lookup's 400 classified %+v, want a bad request", u)
 	}
 }

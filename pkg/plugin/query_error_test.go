@@ -475,6 +475,30 @@ func TestNotReplicatedIsABadRequestWithTheProviderSentence(t *testing.T) {
 	}
 }
 
+// In replica-cache mode a 400 the provider tells is over one of the query's own
+// filters is the query's, with the provider's sentence, as a value NetBox
+// refuses is in NetBox mode. A replica 400 it doesn't tell (a cursor, a
+// lookup's column) stays a failure of no one's: the request may carry what the
+// plugin built.
+func TestReplicaRefusalsAreTheQuerysOnlyForTheFilters(t *testing.T) {
+	detail := `Replica cache refused the value of "site_id" on dcim/devices (HTTP 400). Check that filter's value and try again.`
+	value := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindRefusedValue, Status: 400,
+		Filter: "site_id", ObjectType: "dcim/devices", Detail: detail}}
+	if got := queryErrorMessage(value, false); got != detail {
+		t.Errorf("a refused value: message = %q, want %q", got, detail)
+	}
+	if got := queryErrorStatus(value); got != backend.StatusBadRequest {
+		t.Errorf("a refused value: status = %v, want bad request", got)
+	}
+	untold := &replicacache.APIError{Status: 400, URL: "https://rc.example/v1/dcim/devices", Message: "invalid filter value for id"}
+	if got, want := queryErrorMessage(untold, false), "Replica cache rejected this query (HTTP 400). Check the filters and try again."; got != want {
+		t.Errorf("an untold 400: message = %q, want %q", got, want)
+	}
+	if got := queryErrorStatus(untold); got != backend.StatusInternal {
+		t.Errorf("an untold 400: status = %v, want internal", got)
+	}
+}
+
 // classifiedErr is an error a provider has classified, standing in for one this
 // package can't build.
 type classifiedErr struct{ u provider.UpstreamError }

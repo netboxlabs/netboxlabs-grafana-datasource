@@ -39,6 +39,9 @@ func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provide
 	if err != nil {
 		return nil, err
 	}
+	// The filters as the user wrote them, which a refusal is matched against
+	// (refusedFilter).
+	written := spec.Filters
 	// NetBox's own filter vocabulary comes first (vocabfilters.go), on a fed
 	// entity and an unfed one alike: it is NetBox's, not the replica's. none is
 	// a filter that no row can match: no request is needed.
@@ -128,7 +131,9 @@ func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provide
 	rd := &partReader{p: p, spec: spec, e: e, c: c, plan: plan, limit: limit, keepAll: natural}
 	got, err := rd.readParts(ctx, filters, extras, none)
 	if err != nil {
-		return nil, err
+		// Every request of the parts is for this table's rows or counts; the
+		// lookups (a related name's, a tag's) were made above.
+		return nil, refusedFilter(err, spec.ObjectType, written)
 	}
 	raws, total, asOf := got.raws, got.total, got.asOf
 	plan.warnings = append(plan.warnings, got.warnings...)

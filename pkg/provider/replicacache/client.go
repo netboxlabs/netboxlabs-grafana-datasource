@@ -152,6 +152,10 @@ func (e *APIError) Classification() *provider.UpstreamError {
 	c := &provider.UpstreamError{Status: e.Status, Kind: provider.ErrorKindUpstream}
 	switch e.Status {
 	case 400:
+		// Not known to be the query's: the request may carry what the plugin
+		// built (a cursor, a page size, a lookup's ids), and a 400 that isn't
+		// the service's own {"error": …} may be a proxy's. Query tells a 400
+		// over one of its own filters' columns (refusedFilter).
 		c.Kind = provider.ErrorKindBadRequest
 		c.Detail = "Replica cache rejected this query (HTTP 400). Check the filters and try again."
 	case 401, 403:
@@ -192,14 +196,18 @@ func (e *APIError) Classification() *provider.UpstreamError {
 }
 
 // entity is the object type the failed URL addressed, for a message that
-// names it. Empty when the URL was not a list route.
+// names it. Empty when the URL was not a list route. The route is the last
+// /v1/ of the path: the replica's base URL may have one of its own.
 func (e *APIError) entity() string {
-	_, after, ok := strings.Cut(e.URL, "/v1/")
-	if !ok {
+	u, err := url.Parse(e.URL)
+	if err != nil {
 		return ""
 	}
-	after, _, _ = strings.Cut(after, "?")
-	return after
+	i := strings.LastIndex(u.Path, "/v1/")
+	if i < 0 {
+		return ""
+	}
+	return u.Path[i+len("/v1/"):]
 }
 
 // TransportError is a request that never reached the service — the host is

@@ -483,6 +483,11 @@ func seamOperators(col column) []string {
 	return out
 }
 
+// noSuchColumnReason is the refusal of a filter on a column the replica
+// doesn't have, whether the catalogue says so (validateFilters) or the replica
+// does (refusedFilter).
+const noSuchColumnReason = "this replica has no such column to filter on"
+
 // validateFilters refuses, before anything is sent, a filter the catalogue
 // says the backend cannot honour: an unknown column, an operator the column
 // does not take, an expansion whose target has no data, a cf_* column (not a
@@ -566,7 +571,7 @@ func validateFilters(filters []provider.Filter, e entity, c *catalog) error {
 			col = targetColumn(c, via.Ref, target)
 			joined = &via
 		} else {
-			return refuse("this replica has no such column to filter on")
+			return refuse(noSuchColumnReason)
 		}
 		// An anchored match on a text column of a replica that lists only
 		// ilike gets the reason that names what does work, not the generic

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -25,6 +26,10 @@ import (
 // filter, one that skips rows or strips what the scope reads
 // (scopeBreakingParams) is refused, and the rest are sent as they always
 // were: ordering sorts, and the listing sets its own limit.
+//
+// A scope sends no filter unchecked: the check waits for NetBox to the
+// scope's deadline (scopeDeadline), and a filter NetBox hasn't settled by
+// then is refused (checkFilters, scope).
 func (p *Provider) checkScopeFilters(ctx context.Context, objectType string, filters []provider.Filter) error {
 	narrows, shaping := false, ""
 	for _, f := range filters {
@@ -44,7 +49,16 @@ func (p *Provider) checkScopeFilters(ctx context.Context, objectType string, fil
 	if !narrows && shaping != "" {
 		return &unknownFilterError{objectType: objectType, param: shaping, notAFilter: true}
 	}
-	return p.checkFilters(ctx, objectType, filters, nil)
+	return p.checkFilters(ctx, objectType, filters, nil, true)
+}
+
+// scopeDeadline is how long a scope's check may wait for NetBox: to four
+// fifths of what's left of the query's deadline, leaving the rest for the
+// listing (reservedDeadline), and no longer than the request timeout, which
+// bounds each of NetBox's answers (askIgnored) and is the wait of a query
+// with no deadline.
+func (p *Provider) scopeDeadline(ctx context.Context) time.Time {
+	return deadlineWithin(ctx, p.objectTypeFetchBudget())
 }
 
 // scopeBreakingParams are the response parameters that cost a scope addresses
@@ -111,8 +125,27 @@ var scopeBreakingParams = map[string]bool{
 // call is judged by it. A schema that can't be read, or doesn't list the
 // endpoint, leaves every filter to be asked about, and one that failed holds
 // off its own reading for schemaRetryTTL (schemaFailedRecently).
-func (p *Provider) checkFilters(ctx context.Context, objectType string, filters []provider.Filter, asked []*filterFlight) error {
+//
+// A scope (checkScopeFilters) is the exception: an unchecked filter NetBox
+// ignores would widen it to every address, and an alert rule join against
+// that without an error. Its check waits for NetBox's answers to
+// scopeDeadline, and takes no kept answer NetBox couldn't give
+// (filterAnswer.settled): it asks again. A schema never read is waited on no
+// longer than namesWait, as NetBox may take longer to build it than that
+// deadline; past it, the named filters are asked about, as without a schema.
+// A filter NetBox hasn't settled by the deadline, unanswered, or answered
+// with a failure or with rows changing between reads, is refused as
+// unchecked, after any filter NetBox ignores or value it would drop; NetBox
+// out of reach, refusing the token or without the branch fails the scope as
+// its listing would have (uncheckedError). Its question carries on, so the next
+// evaluation can take its answer.
+func (p *Provider) checkFilters(ctx context.Context, objectType string, filters []provider.Filter, asked []*filterFlight, scope bool) error {
 	deadline := time.Now().Add(p.checkWait(ctx))
+	ask := p.askIgnored
+	if scope {
+		deadline = p.scopeDeadline(ctx)
+		ask = p.askSettled
+	}
 	type param struct {
 		key     string
 		values  []string
@@ -146,7 +179,7 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 		case q.early != nil:
 			q.flight = q.early
 		default:
-			q.flight = p.askIgnored(ctx, objectType, key, values)
+			q.flight = ask(ctx, objectType, key, values)
 		}
 		params = append(params, q)
 	}
@@ -162,6 +195,8 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 			cancel()
 			_, _ = p.schema(rctx)
 		default:
+			// namesWait at most, a scope's too: NetBox may build the schema
+			// for longer than a scope's deadline.
 			sctx, cancel := context.WithDeadline(ctx, deadline)
 			entry, err := p.budgetedSchema(sctx)
 			cancel()
@@ -183,7 +218,7 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 				params[i].boolean = true
 				vs := sent[q.key]
 				if ownReading(objectType, q.key) == readsEither && takesOneBoolean(readsSelect, vs) != takesOneBoolean(readsWidget, vs) {
-					params[i].flight = p.askIgnored(ctx, objectType, q.key, q.values)
+					params[i].flight = ask(ctx, objectType, q.key, q.values)
 				}
 			case isDeclared:
 			case declared != nil && negatesResponseParam(q.key):
@@ -191,13 +226,16 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 				params[i].refused = true
 			case q.early != nil:
 				params[i].flight = q.early
-			case slow && !known:
+			case slow && !known && !scope:
 				params[i].flight = p.keptIgnored(ctx, objectType, q.key, q.values)
 			default:
-				params[i].flight = p.askIgnored(ctx, objectType, q.key, q.values)
+				// A scope's, the schema still being read, is asked about, as
+				// without a schema, rather than sent unchecked.
+				params[i].flight = ask(ctx, objectType, q.key, q.values)
 			}
 		}
 	}
+	var unchecked error // a scope's first, refused once no filter is refused otherwise
 	for _, q := range params {
 		if q.refused {
 			return &unknownFilterError{objectType: objectType, param: q.key}
@@ -206,9 +244,10 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 		if q.boolean {
 			reading = ownReading(objectType, q.key)
 		}
+		a := filterAnswer{settled: true}
 		if q.flight != nil {
 			// A filter the schema declares is asked only how it reads.
-			a := q.flight.wait(ctx, deadline)
+			a = q.flight.wait(ctx, deadline)
 			switch {
 			case a.ignored && !q.boolean:
 				return &unknownFilterError{objectType: objectType, param: q.key}
@@ -221,8 +260,11 @@ func (p *Provider) checkFilters(ctx context.Context, objectType string, filters 
 			// NetBox ignores the value either way, but it isn't claimed boolean.
 			return &unknownFilterError{objectType: objectType, param: q.key, notABoolean: !unsure, ignoredValue: unsure}
 		}
+		if scope && !a.settled && unchecked == nil {
+			unchecked = uncheckedError(objectType, q.key, a.failure)
+		}
 	}
-	return nil
+	return unchecked
 }
 
 // emptyFamilyConflict refuses an empty-family row on a field beside another
@@ -411,21 +453,30 @@ var negatedLookups = map[string]string{"n": "", "nic": "ic", "nie": "ie", "nisw"
 // so it isn't asked on every query but a filter it ignores isn't sent
 // unchecked for long; one it was too slow to give, for cacheTTL, so the
 // requests that took too long aren't sent again each minute, bar a boolean's
-// reading (booleanVerdict). One the rows as they stand can't give isn't kept:
-// the next call asks again. At most maxKeptAnswers are kept, under a key of
+// reading (booleanVerdict). A scope takes neither, and asks again
+// (askSettled). One the rows as they stand can't give isn't kept: the next
+// call asks again. At most maxKeptAnswers are kept, under a key of
 // one length (ignoredKey).
 func (p *Provider) askIgnored(ctx context.Context, objectType, key string, values []string) *filterFlight {
-	return p.ignoredFlight(ctx, objectType, key, values, true)
+	return p.ignoredFlight(ctx, objectType, key, values, true, false)
 }
 
 // keptIgnored is askIgnored without asking: a kept answer, or a question
 // already in progress, and nil otherwise.
 func (p *Provider) keptIgnored(ctx context.Context, objectType, key string, values []string) *filterFlight {
-	return p.ignoredFlight(ctx, objectType, key, values, false)
+	return p.ignoredFlight(ctx, objectType, key, values, false, false)
 }
 
-// ignoredFlight is askIgnored, and keptIgnored when ask is false.
-func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, values []string, ask bool) *filterFlight {
+// askSettled is askIgnored for a scope, which sends no filter unchecked: a
+// kept answer NetBox couldn't give (filterAnswer.settled) isn't taken, and
+// NetBox is asked again, or the question in progress joined.
+func (p *Provider) askSettled(ctx context.Context, objectType, key string, values []string) *filterFlight {
+	return p.ignoredFlight(ctx, objectType, key, values, true, true)
+}
+
+// ignoredFlight is askIgnored, keptIgnored when ask is false, and askSettled
+// when settled is true.
+func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, values []string, ask, settled bool) *filterFlight {
 	ctx, branch := p.client.pinBranch(ctx)
 	positive, negated := positiveParam(key)
 	var kept []string // the values the answer is kept by: a negation's
@@ -435,7 +486,7 @@ func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, va
 	cacheKey := ignoredKey(branch, objectType, key, kept)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if v, ok := p.ignoredParams[cacheKey]; ok && time.Now().Before(v.until) {
+	if v, ok := p.ignoredParams[cacheKey]; ok && time.Now().Before(v.until) && (v.settled || !settled) {
 		f := &filterFlight{done: make(chan struct{}), answer: v.filterAnswer}
 		close(f.done)
 		return f
@@ -451,6 +502,8 @@ func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, va
 	go func() {
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.objectTypeFetchBudget())
 		defer cancel()
+		failed := &checkFailure{}
+		fctx = context.WithValue(fctx, checkFailureKey{}, failed)
 		var v verdict
 		reading := readsNoBoolean
 		if negated {
@@ -458,7 +511,10 @@ func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, va
 		} else {
 			v, reading = p.positiveVerdict(fctx, objectType, key)
 		}
-		a := filterAnswer{ignored: v == verdictIgnored, reading: reading, unsure: v == verdictUnknown && reading != readsNoBoolean}
+		a := filterAnswer{ignored: v == verdictIgnored, reading: reading, unsure: v == verdictUnknown && reading != readsNoBoolean, settled: v != verdictUnknown}
+		if v == verdictUnknown {
+			a.failure = failed.err
+		}
 		p.mu.Lock()
 		delete(p.filterFlights, cacheKey)
 		if v != verdictOpen {
@@ -571,6 +627,55 @@ type filterAnswer struct {
 	// unsure is a reading taken for want of answers (verdictUnknown): NetBox
 	// may ignore the filter instead.
 	unsure bool
+	// settled is an answer NetBox gave: any verdict but verdictUnknown, which
+	// a request failing or running out of time, or the rows changing between
+	// reads, leaves. One that hasn't landed by the wait's deadline isn't
+	// either. A scope refuses a filter whose answer isn't (checkFilters).
+	settled bool
+	// failure is the first of its requests' failures that wasn't running out
+	// of time, if one is why it isn't settled (checkFailure). A scope fails
+	// with it when its listing would have too (listingFailure), and is refused
+	// with its status otherwise.
+	failure error
+}
+
+// checkFailure is the first failure of one question's requests (askIgnored)
+// that wasn't running out of time. The question's requests run one after
+// another, on its own goroutine, so it isn't locked.
+type checkFailure struct{ err error }
+
+// checkFailureKey carries a question's checkFailure on its context.
+type checkFailureKey struct{}
+
+// noteFailure keeps err on ctx's checkFailure, when ctx has one and err is
+// the first of the question's failures that wasn't running out of time.
+func noteFailure(ctx context.Context, err error) {
+	if f, ok := ctx.Value(checkFailureKey{}).(*checkFailure); ok && f.err == nil && err != nil && !timedOut(err) {
+		f.err = err
+	}
+}
+
+// timedOut reports whether err is a request running out of time, or given up.
+func timedOut(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	netErr, ok := errors.AsType[net.Error](err)
+	return ok && netErr.Timeout()
+}
+
+// listingFailure reports whether err, a failure that wasn't running out of
+// time (noteFailure), is one the scope's listing would fail with too, and say
+// more of than a status: a request that failed on its way, which isn't
+// classified, or a status NetBox gives any request to the endpoint, such as a
+// token it refuses or a branch it doesn't have, classified more closely than
+// as a failure (ErrorKindUpstream) or a bad request (ErrorKindBadRequest).
+func listingFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	u := provider.Classify(err)
+	return u == nil || (u.Kind != provider.ErrorKindUpstream && u.Kind != provider.ErrorKindBadRequest)
 }
 
 // refuses reports whether a may refuse a filter: NetBox ignores it, or reads
@@ -578,8 +683,9 @@ type filterAnswer struct {
 func (a filterAnswer) refuses() bool { return a.ignored || a.reading != readsNoBoolean }
 
 // wait is f's answer by deadline. One that hasn't landed by then, or by the
-// time ctx ends, is taken as applied and not boolean: the filter is sent
-// unchecked, and f carries on to fill the cache.
+// time ctx ends, is taken as applied and not boolean, and not settled: the
+// filter is sent unchecked, bar a scope's, and f carries on to fill the
+// cache.
 func (f *filterFlight) wait(ctx context.Context, deadline time.Time) filterAnswer {
 	t := time.NewTimer(time.Until(deadline))
 	defer t.Stop()
@@ -593,7 +699,7 @@ func (f *filterFlight) wait(ctx context.Context, deadline time.Time) filterAnswe
 	case <-f.done:
 		return f.answer
 	default:
-		log.DefaultLogger.Debug("netbox: a filter check is still waiting on NetBox; sending the filter unchecked")
+		log.DefaultLogger.Debug("netbox: a filter check is still waiting on NetBox; the filter is unchecked")
 		return filterAnswer{}
 	}
 }
@@ -724,9 +830,13 @@ func (p *Provider) firstRow(ctx context.Context, objectType string, q url.Values
 	q.Set("brief", "true")
 	res, err := p.fetchList(ctx, objectType, q, 1, true)
 	if bad, named := badRequestNaming(err, blame); bad {
+		if !named {
+			noteFailure(ctx, err)
+		}
 		return "", named, named
 	}
 	if err != nil {
+		noteFailure(ctx, err)
 		return "", false, false
 	}
 	if len(res.rows) == 0 {
@@ -878,8 +988,9 @@ const negationProbeFloor = 2048
 // or negationProbeFloor. A probe longer than the listing could be refused as
 // too long where the listing isn't, leaving a negation NetBox ignores
 // unchecked. A value too long to share a part is one of its own, and is still
-// sent doubled: a front end that refuses it leaves the answer unknown, and
-// the filter sent unchecked, but one that takes it gives an answer.
+// sent doubled: a front end that refuses it leaves the answer unknown, the
+// filter sent unchecked and a scope refused (checkFilters), but one that
+// takes it gives an answer.
 func negationParts(key, positive string, values []string) [][]string {
 	budget := max(len(url.Values{key: values}.Encode()), negationProbeFloor)
 	var parts [][]string
@@ -1010,6 +1121,7 @@ func (p *Provider) heldText(ctx context.Context, objectType, field string, q url
 		res, err = p.fetchList(ctx, objectType, q, 1, true)
 	}
 	if err != nil || len(res.rows) == 0 {
+		noteFailure(ctx, err)
 		return "", "", false, false
 	}
 	var row map[string]json.RawMessage
@@ -1059,11 +1171,30 @@ func positiveParam(key string) (positive string, negated bool) {
 // the answer given as a scope's filter (checkScopeFilters); or, notABoolean,
 // a boolean filter given values NetBox wouldn't read as one true or false
 // (takesOneBoolean); or, ignoredValue, one of those that may instead be a
-// filter NetBox doesn't have, its answers having run out. The values aren't
-// kept: they are the user's data, and Error reaches the log.
+// filter NetBox doesn't have, its answers having run out; or, unchecked, a
+// scope's filter NetBox hasn't settled in time (checkFilters, scope). The
+// values aren't kept: they are the user's data, and Error reaches the log.
 type unknownFilterError struct {
-	objectType, param                     string
-	notAFilter, notABoolean, ignoredValue bool
+	objectType, param                                string
+	notAFilter, notABoolean, ignoredValue, unchecked bool
+	status                                           int // an unchecked one's: the HTTP status NetBox failed the check with
+}
+
+// uncheckedError is a scope's refusal of param, a filter NetBox didn't
+// settle, with failure, the first of its question's that wasn't running out
+// of time (filterAnswer.failure). One the listing would fail with too is
+// returned as it is (listingFailure): NetBox out of reach, refusing the token,
+// or without the branch. Another, which may be the check's own, gives its
+// status.
+func uncheckedError(objectType, param string, failure error) error {
+	if listingFailure(failure) {
+		return failure
+	}
+	e := &unknownFilterError{objectType: objectType, param: param, unchecked: true}
+	if apiErr, ok := errors.AsType[*APIError](failure); ok {
+		e.status = apiErr.Status
+	}
+	return e
 }
 
 func (e *unknownFilterError) Error() string {
@@ -1074,14 +1205,21 @@ func (e *unknownFilterError) Error() string {
 		return fmt.Sprintf("netbox: %s reads %q as a single true or false; NetBox ignores another value, or all but the last of several", e.objectType, e.param)
 	case e.ignoredValue:
 		return fmt.Sprintf("netbox: %s ignores %q with this value: it has no such filter, or one that reads only a single true or false", e.objectType, e.param)
+	case e.unchecked && e.status != 0:
+		return fmt.Sprintf("netbox: the check of %q on %s failed with HTTP %d; the scope isn't listed with it unchecked", e.param, e.objectType, e.status)
+	case e.unchecked:
+		return fmt.Sprintf("netbox: NetBox didn't settle %q on %s; the scope isn't listed with it unchecked", e.param, e.objectType)
 	}
 	return fmt.Sprintf("netbox: %s has no filter %q; NetBox ignores it", e.objectType, e.param)
 }
 
 // Classification reports it as the query's: it can't be answered as written.
+// An unchecked one isn't known to be (ErrorKindUncheckedFilter).
 func (e *unknownFilterError) Classification() *provider.UpstreamError {
 	kind := provider.ErrorKindUnknownFilter
 	switch {
+	case e.unchecked:
+		kind = provider.ErrorKindUncheckedFilter
 	case e.notAFilter:
 		kind = provider.ErrorKindNotAFilter
 	case e.notABoolean:
@@ -1089,5 +1227,5 @@ func (e *unknownFilterError) Classification() *provider.UpstreamError {
 	case e.ignoredValue:
 		kind = provider.ErrorKindIgnoredValue
 	}
-	return &provider.UpstreamError{Kind: kind, Filter: logSafe(e.param), ObjectType: e.objectType}
+	return &provider.UpstreamError{Kind: kind, Filter: logSafe(e.param), ObjectType: e.objectType, Status: e.status}
 }

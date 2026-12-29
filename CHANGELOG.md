@@ -17,7 +17,9 @@
   would drop, such as `1`, or both values: _is empty_ beside _has any value_ on
   one field, or a variable's All unless its Custom all value is `$__all`. A
   scope also refuses a paging or shaping parameter that would cost it
-  addresses, such as `offset` or `fields`.
+  addresses, such as `offset` or `fields`. On a slow NetBox, other queries send
+  the filter unchecked after 2 s; a scope waits, and fails if NetBox can't
+  answer in time.
 - **A filter value NetBox refuses, or a branch it doesn't have, is the query's
   fault.** Such a query (an id of `abc`, say) failed with status 500, as if the
   datasource had broken. It is now a 400, and a refused value's message names

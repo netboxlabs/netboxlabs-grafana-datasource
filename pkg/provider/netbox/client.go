@@ -352,10 +352,16 @@ func (c *Client) branchMissing(ctx context.Context, raw, sent string) bool {
 }
 
 // branchReadFailed records a branch list read that failed, unless the caller
-// left (ctx ended): that says nothing of NetBox. The caller holds branchMu.
+// left (ctx ended): that says nothing of NetBox. Neither branchMissing nor
+// resolveBranch reads the list again for branchRetryTTL, even should the cache
+// expire meanwhile. The caller holds branchMu.
 func (c *Client) branchReadFailed(ctx context.Context) {
-	if ctx.Err() == nil {
-		c.branchFailedAt = time.Now()
+	if ctx.Err() != nil {
+		return
+	}
+	c.branchFailedAt = time.Now()
+	if retry := c.branchFailedAt.Add(branchRetryTTL); c.branchExpiry.Before(retry) {
+		c.branchExpiry = retry
 	}
 }
 
@@ -462,11 +468,14 @@ func (c *Client) pinBranch(ctx context.Context) (context.Context, string) {
 // resolveBranch. absent reports an authoritative 404 (netbox-branching is not
 // installed); ok is false when the list could not be read, and the maps are
 // then empty and callers pass values through. complete is false when only part
-// of it was: past maxBranchPages, or with an entry that names no schema id.
+// of it may have been: past maxBranchPages, a page with no results (a {} or
+// null an envelope doesn't refuse), an entry that names no schema id, or fewer
+// entries than the last page counts, or no count.
 func (c *Client) fetchBranches(ctx context.Context) (names map[string]string, ids map[string]bool, absent, complete, ok bool) {
 	names = map[string]string{}
 	ids = map[string]bool{}
 	var skipped bool
+	read := 0
 	ctx = context.WithValue(ctx, noBranchResolveKey{}, struct{}{})
 	next := c.apiURL("plugins/branching/branches", url.Values{"limit": {"1000"}})
 	// Follow pagination so a name on a later page still resolves; the page cap
@@ -483,6 +492,10 @@ func (c *Client) fetchBranches(ctx context.Context) (names map[string]string, id
 			}
 			return names, ids, false, false, false
 		}
+		if page.Results == nil {
+			skipped = true
+		}
+		read += len(page.Results)
 		for _, raw := range page.Results {
 			var b struct {
 				Name     string `json:"name"`
@@ -498,7 +511,8 @@ func (c *Client) fetchBranches(ctx context.Context) (names map[string]string, id
 			}
 		}
 		if page.Next == nil {
-			return names, ids, false, !skipped, true
+			counted := page.Count != nil && read >= *page.Count
+			return names, ids, false, !skipped && counted, true
 		}
 		if next, err = c.nextPageURL(next, *page.Next); err != nil {
 			return names, ids, false, false, false

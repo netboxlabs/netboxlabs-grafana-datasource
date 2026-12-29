@@ -82,6 +82,14 @@ func TestBranchMissing_OnlyWhenTheBranchListSaysSo(t *testing.T) {
 			t.Errorf("branch list read %d times, want once", n)
 		}
 	})
+	t.Run("a NetBox with no branches", func(t *testing.T) {
+		s := &branchServer{}
+		s.list.Store(noBranches)
+		u := provider.Classify(s.start(t).readDevices("nope"))
+		if u == nil || u.Kind != provider.ErrorKindInvalidBranch || !u.BranchMissing {
+			t.Errorf("classified %+v, want an invalid branch, missing", u)
+		}
+	})
 	t.Run("a branch list that can't be read", func(t *testing.T) {
 		s := &branchServer{}
 		s.list.Store(oneBranch)
@@ -117,15 +125,42 @@ func TestBranchMissing_OnlyWhenTheBranchListSaysSo(t *testing.T) {
 	// A list read only in part can't say a branch is missing: it may be in the
 	// part not read.
 	t.Run("a branch list read in part", func(t *testing.T) {
-		for name, s := range map[string]*branchServer{
-			"past the page cap":   {endless: true},
-			"an entry unreadable": {},
+		for _, tc := range []struct {
+			name, list string
+			endless    bool
+		}{
+			{name: "past the page cap", endless: true},
+			{name: "an entry unreadable", list: `{"count":2,"next":null,"results":[{"name":"one","schema_id":"aaaa1111"},{"name":"two"}]}`},
+			{name: "an envelope with no results", list: `{}`},
+			{name: "a null page", list: `null`},
+			{name: "a page with no count", list: `{"next":null,"results":[]}`},
+			{name: "fewer entries than counted", list: `{"count":3,"next":null,"results":[{"name":"one","schema_id":"aaaa1111"}]}`},
 		} {
-			s.list.Store(`{"count":2,"next":null,"results":[{"name":"one","schema_id":"aaaa1111"},{"name":"two"}]}`)
+			s := &branchServer{endless: tc.endless}
+			s.list.Store(tc.list)
 			u := provider.Classify(s.start(t).readDevices("nope"))
 			if u == nil || u.Kind != provider.ErrorKindInvalidBranch || u.BranchMissing {
-				t.Errorf("%s: classified %+v, want an invalid branch, not known missing", name, u)
+				t.Errorf("%s: classified %+v, want an invalid branch, not known missing", tc.name, u)
 			}
+		}
+	})
+	// A re-read that fails holds off resolveBranch's reads too, for as long
+	// as its own: the cache expiring meanwhile doesn't send another.
+	t.Run("a re-read that fails as the cache expires", func(t *testing.T) {
+		s := &branchServer{}
+		s.list.Store(oneBranch)
+		c := s.start(t)
+		_ = c.readDevices("nope")
+		c.branchMu.Lock()
+		c.branchReadAt = time.Now().Add(-time.Minute)
+		c.branchExpiry = time.Now().Add(200 * time.Millisecond)
+		c.branchMu.Unlock()
+		s.listStatus.Store(http.StatusServiceUnavailable)
+		_ = c.readDevices("nope") // the re-read fails
+		time.Sleep(300 * time.Millisecond)
+		_ = c.readDevices("nope")
+		if n := s.listReads.Load(); n != 2 {
+			t.Errorf("branch list read %d times, want twice: the first read and the failed re-read", n)
 		}
 	})
 	t.Run("a branch made after the list was read", func(t *testing.T) {

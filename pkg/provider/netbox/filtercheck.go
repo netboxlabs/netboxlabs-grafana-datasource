@@ -483,8 +483,9 @@ func (p *Provider) keptIgnored(ctx context.Context, objectType, key string, valu
 // failing NetBox doesn't refuse, nor hold to its deadline, a scope it
 // answered minutes ago. It is taken too when the rows as they stand can't
 // give the new one (filterAnswer.open), as on an empty table: a boolean's
-// reading would be lost, and any value sent. One NetBox couldn't answer again
-// is then taken without asking for schemaRetryTTL (ignoredParam.recheckAfter).
+// reading would be lost, and any value sent. One NetBox couldn't answer again,
+// or answered later than checkWait, is then taken without asking for
+// schemaRetryTTL (ignoredParam.recheckAfter).
 func (p *Provider) askSettled(ctx context.Context, objectType, key string, values []string) *filterFlight {
 	return p.ignoredFlight(ctx, objectType, key, values, true, true)
 }
@@ -544,6 +545,7 @@ func (p *Provider) askNetBox(ctx context.Context, cacheKey, objectType, key stri
 	}
 	p.filterFlights[cacheKey] = f
 	go func() {
+		start := time.Now()
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.objectTypeFetchBudget())
 		defer cancel()
 		failed := &checkFailure{}
@@ -564,7 +566,10 @@ func (p *Provider) askNetBox(ctx context.Context, cacheKey, objectType, key stri
 		// An answer NetBox gave, kept, isn't replaced by one it couldn't give
 		// when asked again (recheck): the next scope still falls back on it,
 		// without asking for schemaRetryTTL, so a slow or failing NetBox isn't
-		// asked on every evaluation.
+		// asked on every evaluation. One it gave later than a scope waits
+		// (namesWait) is taken that long without asking too, or each
+		// evaluation would wait for it in vain.
+		slow := fresh && time.Since(start) > p.namesWait()
 		prior, ok := p.ignoredParams[cacheKey]
 		given := ok && prior.settled && time.Now().Before(prior.until)
 		if v == verdictUnknown && given {
@@ -585,7 +590,11 @@ func (p *Provider) askNetBox(ctx context.Context, cacheKey, objectType, key stri
 			if v == verdictUnknown && (fctx.Err() == nil || reading == readsEither) {
 				ttl = schemaRetryTTL
 			}
-			p.ignoredParams[cacheKey] = ignoredParam{filterAnswer: a, until: time.Now().Add(ttl)}
+			kept := ignoredParam{filterAnswer: a, until: time.Now().Add(ttl)}
+			if slow {
+				kept.recheckAfter = time.Now().Add(schemaRetryTTL)
+			}
+			p.ignoredParams[cacheKey] = kept
 		}
 		p.mu.Unlock()
 		f.answer = a

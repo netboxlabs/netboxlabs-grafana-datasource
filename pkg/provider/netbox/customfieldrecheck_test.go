@@ -224,3 +224,44 @@ func TestResolveScope_ARecheckNetBoxCouldntAnswerBacksOff(t *testing.T) {
 		t.Error("NetBox wasn't asked again past the back-off")
 	}
 }
+
+// NetBox answering again, but later than a scope waits for it, backs off too:
+// each evaluation would otherwise wait the whole namesWait for an answer it
+// doesn't get in time, and take the one before.
+func TestResolveScope_ASlowRecheckBacksOffToo(t *testing.T) {
+	late := &atomic.Int64{}
+	p, c := scopeFake{lateDelay: late}.start(t)
+	p.namesWaitOverride = 50 * time.Millisecond
+	filters := []provider.Filter{{Field: "cf_owner_ref", Value: "acme"}}
+	scope := func() time.Duration {
+		t.Helper()
+		start := time.Now()
+		if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); err != nil {
+			t.Fatalf("err = %v, want the scope listed", err)
+		}
+		return time.Since(start)
+	}
+	scope()
+	late.Store(int64(100 * time.Millisecond))
+	scope()
+	// The recheck lands after the scope took the kept answer.
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		p.mu.Lock()
+		n := len(p.filterFlights)
+		p.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the recheck never landed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	asked := c.probes.Load()
+	if took := scope(); took >= 50*time.Millisecond {
+		t.Errorf("the next scope took %v, want the kept answer taken without waiting", took)
+	}
+	if n := c.probes.Load() - asked; n != 0 {
+		t.Errorf("NetBox was asked %d more times right after a slow answer, want none", n)
+	}
+}

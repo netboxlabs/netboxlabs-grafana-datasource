@@ -15,10 +15,15 @@ import {
 import { NetBoxVariableSupport } from './variables';
 import { AnnotationQueryEditor } from './components/AnnotationQueryEditor';
 
-// The backend's message for a NetBox 404 (queryErrorMessage, pkg/plugin), which
-// the branch variable reads as "branching isn't installed". Matched whole:
-// other messages echo the user's filter names, which may hold "404".
-const NOT_FOUND_MESSAGE = 'This object type was not found in NetBox (HTTP 404).';
+// The backend's messages for the branch list NetBox doesn't serve
+// (queryErrorMessage, pkg/plugin), which the branch variable reads as
+// "branching isn't installed": NetBox's API index not listing it, or, when the
+// index can't say, NetBox's 404. Matched whole: other messages echo the user's
+// filter names, which may hold "404".
+const NO_BRANCHING_MESSAGES = [
+  'NetBox has no object type "plugins/branching/branches": its API doesn\'t list it. Pick one from the Object type list.',
+  'This object type was not found in NetBox (HTTP 404).',
+];
 
 /**
  * Builds the NetBoxQuery sent for an annotation query from the annotation's target.
@@ -246,14 +251,14 @@ export class DataSource extends DataSourceWithBackend<NetBoxQuery, NetBoxDataSou
     } catch (err) {
       // Degrade the branch variable to a "main"-only list ONLY when branching
       // isn't installed (the branches endpoint 404s, surfaced by the backend as
-      // NOT_FOUND_MESSAGE). Any other failure (auth, 5xx, network, a refused
+      // one of NO_BRANCHING_MESSAGES). Any other failure (auth, 5xx, network, a refused
       // filter) is rethrown so the outage/misconfig surfaces instead of being
       // hidden behind main. If the message can't be matched, we rethrow — the
       // safe default.
       const detail = String(
         (err as { data?: { error?: string }; message?: string })?.data?.error ?? (err as Error)?.message ?? ''
       );
-      if (isBranches && detail === NOT_FOUND_MESSAGE) {
+      if (isBranches && NO_BRANCHING_MESSAGES.includes(detail)) {
         return out;
       }
       throw err;

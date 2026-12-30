@@ -72,6 +72,50 @@ func TestQueryErrorMessage_NotFoundIsWhatTheBranchVariableMatches(t *testing.T) 
 	}
 }
 
+// On a NetBox without netbox-branching, NetBox's API index doesn't list the
+// branch list, and the branch variable falls back to "main" on this message
+// too, matched whole (metricFindQuery in src/datasource.ts). Change the two
+// together.
+func TestQueryErrorMessage_NoBranchingIsWhatTheBranchVariableMatches(t *testing.T) {
+	const want = `NetBox has no object type "plugins/branching/branches": its API doesn't list it. Pick one from the Object type list.`
+	err := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindUnknownObjectType, Status: 404, ObjectType: "plugins/branching/branches"}}
+	if got := queryErrorMessage(err, false); got != want {
+		t.Fatalf("message %q, but the branch variable matches %q", got, want)
+	}
+}
+
+// An objects or Count query on an object type NetBox's API doesn't list is
+// the query's to fix: a 400 naming the type, pointing at the editor's list
+// rather than at annotations' app_label.model form.
+func TestQueryError_UnknownObjectTypeOfAQuery(t *testing.T) {
+	err := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindUnknownObjectType, Status: 404, ObjectType: "dcim/nope"}}
+	want := `NetBox has no object type "dcim/nope": its API doesn't list it. Pick one from the Object type list.`
+	if got := queryErrorMessage(err, false); got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if got := queryErrorStatus(err); got != backend.StatusBadRequest {
+		t.Errorf("status = %v, want bad request", got)
+	}
+	long := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindUnknownObjectType, ObjectType: strings.Repeat("x", 1000)}}
+	if got := queryErrorMessage(long, false); strings.Contains(got, strings.Repeat("x", maxUpstreamDetail+1)) {
+		t.Errorf("an unbounded object type reached the message: %d bytes", len(got))
+	}
+}
+
+// No NetBox API at the datasource's URL isn't the query's: it stays the
+// datasource's failure, and the message says where to look, as the health
+// check does.
+func TestQueryError_NoNetBoxAPIAtTheURL(t *testing.T) {
+	err := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindNotFound, Status: 404, APIMissing: true}}
+	want := "There's no NetBox API at the datasource's URL: its API root answered HTTP 404. Check the URL in the datasource settings."
+	if got := queryErrorMessage(err, false); got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if got := queryErrorStatus(err); got != backend.StatusInternal {
+		t.Errorf("status = %v, want internal", got)
+	}
+}
+
 // An object type is free text too, and not always ASCII: its cut must not split
 // a character either.
 func TestQueryErrorMessage_LongNonASCIIObjectTypeCutOnACharacter(t *testing.T) {

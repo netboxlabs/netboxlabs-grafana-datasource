@@ -114,6 +114,47 @@ describe('metricFindQuery', () => {
     expect(out).toEqual([{ text: 'main', value: 'main' }]);
   });
 
+  // The backend asks NetBox's API index about a 404, and without
+  // netbox-branching the index doesn't list the branch list.
+  it('degrades to just "main" when NetBox\'s API index says branching is not installed', async () => {
+    const ds = makeDS();
+    (ds as any).runResourceQuery = jest.fn().mockRejectedValue({
+      status: 400,
+      data: {
+        error:
+          'NetBox has no object type "plugins/branching/branches": its API doesn\'t list it. Pick one from the Object type list.',
+      },
+    });
+    const out = await ds.metricFindQuery({
+      refId: 'v',
+      objectType: 'plugins/branching/branches',
+      valueField: 'schema_id',
+      textField: 'name',
+    });
+    expect(out).toEqual([{ text: 'main', value: 'main' }]);
+  });
+
+  // Every path answering 404 is no NetBox API at the URL, not a NetBox without
+  // branching: hidden behind "main", a dashboard would look fine.
+  it('rethrows no NetBox API at the URL instead of hiding it behind "main"', async () => {
+    const ds = makeDS();
+    (ds as any).runResourceQuery = jest.fn().mockRejectedValue({
+      status: 502,
+      data: {
+        error:
+          "There's no NetBox API at the datasource's URL: its API root answered HTTP 404. Check the URL in the datasource settings.",
+      },
+    });
+    await expect(
+      ds.metricFindQuery({
+        refId: 'v',
+        objectType: 'plugins/branching/branches',
+        valueField: 'schema_id',
+        textField: 'name',
+      })
+    ).rejects.toBeDefined();
+  });
+
   it('rethrows a real branch-list failure (outage/auth) instead of hiding it behind "main"', async () => {
     const ds = makeDS();
     (ds as any).runResourceQuery = jest

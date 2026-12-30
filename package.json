@@ -114,6 +114,7 @@
     "test-exclude": {
       "minimatch": "11.0.10"
     },
+    "ua-parser-js": "1.0.42",
     "websocket-driver": "0.8.3",
     "ws": "8.23.0",
     "zod": "4.6.6"

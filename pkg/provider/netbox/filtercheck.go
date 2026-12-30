@@ -481,7 +481,9 @@ func (p *Provider) keptIgnored(ctx context.Context, objectType, key string, valu
 // the kept answer is the fallback (orKept): taken when NetBox hasn't settled
 // the new one within the wait a table's check has (checkWait), so a slow or
 // failing NetBox doesn't refuse, nor hold to its deadline, a scope it
-// answered minutes ago.
+// answered minutes ago. It is taken too when the rows as they stand can't
+// give the new one (filterAnswer.open), as on an empty table: a boolean's
+// reading would be lost, and any value sent.
 func (p *Provider) askSettled(ctx context.Context, objectType, key string, values []string) *filterFlight {
 	return p.ignoredFlight(ctx, objectType, key, values, true, true)
 }
@@ -550,7 +552,7 @@ func (p *Provider) askNetBox(ctx context.Context, cacheKey, objectType, key stri
 		} else {
 			v, reading = p.positiveVerdict(fctx, objectType, key)
 		}
-		a := filterAnswer{ignored: v == verdictIgnored, reading: reading, unsure: v == verdictUnknown && reading != readsNoBoolean, settled: v != verdictUnknown}
+		a := filterAnswer{ignored: v == verdictIgnored, reading: reading, unsure: v == verdictUnknown && reading != readsNoBoolean, settled: v != verdictUnknown, open: v == verdictOpen}
 		if v == verdictUnknown {
 			a.failure = failed.err
 		}
@@ -678,13 +680,14 @@ func (f *filterFlight) orKept(kept filterAnswer, by time.Time) *filterFlight {
 }
 
 // landed is f's answer once done has closed: its question's (orKept), unless
-// NetBox couldn't give that one and an answer it gave before is kept.
+// NetBox couldn't give that one, or its rows as they stand couldn't (open),
+// and an answer it gave before is kept.
 func (f *filterFlight) landed() filterAnswer {
 	a := f.answer
 	if f.question != nil {
 		a = f.question.answer
 	}
-	if !a.settled && f.kept != nil {
+	if (!a.settled || a.open) && f.kept != nil {
 		return *f.kept
 	}
 	return a
@@ -702,6 +705,10 @@ type filterAnswer struct {
 	// reads, leaves. One that hasn't landed by the wait's deadline isn't
 	// either. A scope refuses a filter whose answer isn't (checkFilters).
 	settled bool
+	// open is an answer the rows as they stand couldn't give (verdictOpen):
+	// the filter narrows nothing NetBox has, so it is sent, and isn't kept.
+	// Asked again past a kept answer (orKept), the kept one is taken.
+	open bool
 	// failure is the first of its requests' failures that wasn't running out
 	// of time, if one is why it isn't settled (checkFailure). A scope fails
 	// with it when its listing would have too (listingFailure), and is refused

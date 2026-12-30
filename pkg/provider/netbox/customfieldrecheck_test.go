@@ -144,3 +144,26 @@ func TestResolveScope_AFailedRecheckKeepsTheAnswer(t *testing.T) {
 		t.Errorf("the listing ran %d times, want three", n)
 	}
 }
+
+// Asked again while the address table is empty, NetBox's rows can't say
+// (verdictOpen). That doesn't stand in for the answer kept: a boolean custom
+// field would take any value meanwhile, and NetBox, dropping one it can't
+// read, would list every address created before the listing.
+func TestResolveScope_AnEmptyTableKeepsTheKeptAnswer(t *testing.T) {
+	var empty atomic.Bool
+	p, _ := scopeFake{empty: &empty}.start(t)
+	scope := func(v string) error {
+		_, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "cf_flag", Value: v}}, []string{"ip"}, 10)
+		return err
+	}
+	if err := scope("true"); err != nil {
+		t.Fatalf("err = %v, want the scope listed", err)
+	}
+	empty.Store(true)
+	if u := provider.Classify(scope("1")); u == nil || u.Kind != provider.ErrorKindNotABoolean {
+		t.Fatalf("1 on an empty table: classified %+v, want refused as not a boolean, as the kept answer says", u)
+	}
+	if err := scope("false"); err != nil {
+		t.Errorf("false on an empty table: err = %v, want the scope listed", err)
+	}
+}

@@ -568,11 +568,12 @@ func (p *Provider) askNetBox(ctx context.Context, cacheKey, objectType, key stri
 		// without asking for schemaRetryTTL, so a slow or failing NetBox isn't
 		// asked on every evaluation. One it gave later than a scope waits
 		// (namesWait) is taken that long without asking too, or each
-		// evaluation would wait for it in vain.
+		// evaluation would wait for it in vain: the answer kept, or, for one
+		// the rows couldn't give (verdictOpen), which isn't, the one before.
 		slow := fresh && time.Since(start) > p.namesWait()
 		prior, ok := p.ignoredParams[cacheKey]
 		given := ok && prior.settled && time.Now().Before(prior.until)
-		if v == verdictUnknown && given {
+		if given && (v == verdictUnknown || v == verdictOpen && slow) {
 			prior.recheckAfter = time.Now().Add(schemaRetryTTL)
 			p.ignoredParams[cacheKey] = prior
 		} else if v != verdictOpen {

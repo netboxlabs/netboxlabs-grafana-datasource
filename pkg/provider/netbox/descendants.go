@@ -96,7 +96,7 @@ func (p *Provider) listChildren(ctx context.Context, endpoint string, q url.Valu
 		page, err := p.getListPageRetry(ctx, next)
 		if err != nil {
 			var apiErr *APIError
-			if errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden {
+			if errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden && !apiErr.ipNotAllowed() {
 				return nil, &AnnotationError{Reason: provider.AnnotationReasonDescendantsForbidden}
 			}
 			return nil, err

@@ -618,6 +618,13 @@ func (e *APIError) ipNotAllowed() bool {
 	return json.Unmarshal([]byte(e.Body), &body) == nil && body.Error == ipNotAllowedError && body.Reason == ipNotAllowedReason
 }
 
+// allowListRefused reports whether err is an IP allow list's refusal
+// (ipNotAllowed), however wrapped.
+func allowListRefused(err error) bool {
+	apiErr, ok := errors.AsType[*APIError](err)
+	return ok && apiErr.ipNotAllowed()
+}
+
 // invalidBranch reports netbox-branching's 400 for a branch it doesn't take.
 func (e *APIError) invalidBranch() bool {
 	return e.Status == http.StatusBadRequest && strings.Contains(e.Body, "Invalid branch identifier")

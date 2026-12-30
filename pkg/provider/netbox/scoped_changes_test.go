@@ -183,6 +183,7 @@ type scopedChangeServer struct {
 	ignoreRelatedQ bool           // related_object_type and related_object_id are ignored
 	ignoreActionQ  bool           // action is ignored
 	coreStatus     int            // non-zero: core/object-types answers this status
+	coreBody       string         // non-empty: what core/object-types answers with coreStatus, in place of {"detail":"nope"}
 	schema         string         // "" answers 403
 	schemaHold     chan struct{}  // non-nil: the schema answers only once it is closed
 	changeDelay    time.Duration  // held before each change-log page answers
@@ -233,6 +234,7 @@ type scopedChangeServer struct {
 	servicesV42      bool           // service rows name their device or virtual_machine, as on NetBox 4.2, not a parent object
 	listPageSize     int            // non-zero: the list paths above serve at most this many rows a page
 	listStatus       int            // non-zero: the list paths above answer this status
+	listBody         string         // non-empty: what a list path above answers with its status, in place of {"detail":"nope"}
 	listStatusFor    map[string]int // a status per list path ("dcim/modules"), over listStatus; dcim/devices too, for the existence read
 	ignoreListFilter bool           // the list paths above ignore their filters
 	listDelay        time.Duration  // held before each answer on the list paths above; ends early when the request's context does
@@ -349,7 +351,11 @@ func (s *scopedChangeServer) start(t *testing.T) *Provider {
 		switch path {
 		case "core/object-types":
 			if s.coreStatus != 0 {
-				refuse(s.coreStatus, `{"detail":"nope"}`)
+				body := `{"detail":"nope"}`
+				if s.coreBody != "" {
+					body = s.coreBody
+				}
+				refuse(s.coreStatus, body)
 				return
 			}
 			var rows []string
@@ -655,7 +661,11 @@ func (s *scopedChangeServer) serveChildren(w http.ResponseWriter, r *http.Reques
 	}
 	if status != 0 {
 		w.WriteHeader(status)
-		_, _ = fmt.Fprint(w, `{"detail":"nope"}`)
+		body := `{"detail":"nope"}`
+		if s.listBody != "" {
+			body = s.listBody
+		}
+		_, _ = fmt.Fprint(w, body)
 		return
 	}
 	q := r.URL.Query()

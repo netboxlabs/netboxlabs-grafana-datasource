@@ -914,9 +914,11 @@ func proxyHop(err error) bool {
 //
 // Detail is provider-authored and never carries upstream response text (see
 // provider.UpstreamError), but it is bounded here anyway on the same principle
-// as every other echoed string: the caller cannot see who wrote it.
+// as every other echoed string: the caller cannot see who wrote it. Its bound
+// is maxProviderDetail, not the one on a typed string: a provider's longest
+// sentences run past that, and a cut takes the end, where the advice is.
 func boundedDetail(u *provider.UpstreamError) string {
-	return boundDetail(strings.TrimSpace(u.Detail))
+	return boundTo(strings.TrimSpace(u.Detail), maxProviderDetail)
 }
 
 // maxUpstreamDetail bounds a user-supplied string echoed in a user-facing
@@ -924,14 +926,24 @@ func boundedDetail(u *provider.UpstreamError) string {
 // Grafana toast.
 const maxUpstreamDetail = 300
 
+// maxProviderDetail bounds a provider's own sentence about a failure: room
+// for the longest replica-cache refusal (about 400 bytes with the field it
+// names) and then some, while still cutting a runaway one.
+const maxProviderDetail = 1000
+
 // boundDetail cuts a user-supplied string for a user-facing error to
-// maxUpstreamDetail bytes, and marks the cut. The cut steps back to a
-// character's first byte, so a non-ASCII name isn't split into an escape.
+// maxUpstreamDetail bytes, and marks the cut.
 func boundDetail(s string) string {
-	if len(s) <= maxUpstreamDetail {
+	return boundTo(s, maxUpstreamDetail)
+}
+
+// boundTo cuts s to limit bytes and marks the cut. The cut steps back to a
+// character's first byte, so a non-ASCII name isn't split into an escape.
+func boundTo(s string, limit int) string {
+	if len(s) <= limit {
 		return s
 	}
-	n := maxUpstreamDetail
+	n := limit
 	for n > 0 && !utf8.RuneStart(s[n]) {
 		n--
 	}

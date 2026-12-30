@@ -771,6 +771,34 @@ func TestNewProvider_ReplicaCachePassesBrowserURL(t *testing.T) {
 	}
 }
 
+// A refusal the provider writes reaches the panel whole: its longest reasons
+// run past the bound on a string a user typed, and what gets cut is the end,
+// where the advice is. An anchored match on a replica that lists only ilike
+// is one, and ends naming what works.
+func TestQueryErrorMessage_ProviderDetailComesThroughWhole(t *testing.T) {
+	srv := replicaStub(t, "")
+	cfg := &models.PluginSettings{
+		Mode: models.ModeReplicaCache, URL: srv.URL, NetBoxID: "nb-1",
+		Secrets: &models.SecretPluginSettings{APIToken: "t"},
+	}
+	p, err := newProvider(cfg, srv.Client())
+	if err != nil {
+		t.Fatalf("newProvider: %v", err)
+	}
+	_, err = p.Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", Fields: []string{"name"},
+		Filters: []provider.Filter{{Field: "name", Operator: "isw", Value: "leaf"}}})
+	if err == nil {
+		t.Fatal("an anchored match on a replica without one was sent")
+	}
+	if got := queryErrorMessage(err, false); !strings.HasSuffix(got, "or a datasource in NetBox mode") {
+		t.Errorf("message (%d bytes) lost its end: %q", len(got), got)
+	}
+	long := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindUnsupported, Detail: strings.Repeat("x", 10000)}}
+	if got := queryErrorMessage(long, false); len(got) > maxProviderDetail+len("…") {
+		t.Errorf("an unbounded detail reached the message: %d bytes", len(got))
+	}
+}
+
 // An alert table with every column and a nested Value field computes it: the
 // provider computes a nested column it is asked for as a key source, and the
 // value becomes a column of the table.

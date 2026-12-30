@@ -461,10 +461,12 @@ func (p *Provider) urlMap(ctx context.Context, rawURL string) (map[string]string
 }
 
 // Query executes an object query and returns flattened, joinable rows. A value
-// NetBox refuses in one of its filters is the query's (refusedFilter).
+// NetBox refuses in one of its filters is the query's (refusedFilter), and so
+// is an object type NetBox doesn't have (unlistedType).
 func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provider.Result, error) {
 	res, err := p.query(ctx, spec)
-	return res, refusedFilter(err, strings.Trim(spec.ObjectType, "/"), spec.Filters)
+	objectType := strings.Trim(spec.ObjectType, "/")
+	return res, p.unlistedType(ctx, refusedFilter(err, objectType, spec.Filters), objectType)
 }
 
 func (p *Provider) query(ctx context.Context, spec provider.QuerySpec) (*provider.Result, error) {

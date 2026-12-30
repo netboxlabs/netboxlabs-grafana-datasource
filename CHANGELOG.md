@@ -24,6 +24,10 @@
   fault.** Such a query (an id of `abc`, say) failed with status 500, as if the
   datasource had broken. It is now a 400, and a refused value's message names
   the filter.
+- **So is an object type NetBox doesn't have.** An objects or Count query on
+  `dcim/nope`, or the singular `dcim/device`, failed with status 500. It is now
+  a 400 naming the type. A URL with no NetBox API behind it still fails, and
+  says to check the datasource URL.
 
 ## 1.2.0 (2026-12-21)
 

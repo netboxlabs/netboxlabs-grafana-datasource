@@ -1221,7 +1221,7 @@ func TestFirstRowVerdict(t *testing.T) {
 			if tc.core {
 				objectType = "dcim/devices"
 			}
-			if got, reading := p.positiveVerdict(context.Background(), objectType, "flag"); got != tc.want || reading != tc.reading {
+			if got, reading := p.positiveVerdict(context.Background(), objectType, "flag", false); got != tc.want || reading != tc.reading {
 				t.Errorf("verdict = %d reading %d, want %d reading %d", got, reading, tc.want, tc.reading)
 			}
 		})
@@ -1281,7 +1281,7 @@ func TestPositiveVerdict_A400NamingAnotherParameter(t *testing.T) {
 			_, _ = w.Write([]byte(tc.body))
 		}))
 		p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
-		if got, _ := p.positiveVerdict(context.Background(), "dcim/devices", "flag"); got != tc.want {
+		if got, _ := p.positiveVerdict(context.Background(), "dcim/devices", "flag", false); got != tc.want {
 			t.Errorf("400 %s: verdict = %d, want %d", tc.body, got, tc.want)
 		}
 		srv.Close()
@@ -2142,7 +2142,7 @@ func TestCheck_RowsWithoutAnIDAreJudged(t *testing.T) {
 			_, _ = fmt.Fprintf(w, `{"count":%d,"next":null,"results":%s}`, len(rows), list)
 		}))
 		p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
-		if got, _ := p.positiveVerdict(context.Background(), tc.objectType, "nmae"); got != verdictIgnored {
+		if got, _ := p.positiveVerdict(context.Background(), tc.objectType, "nmae", false); got != verdictIgnored {
 			t.Errorf("%s nmae: verdict = %d, want ignored", tc.objectType, got)
 		}
 		for _, neg := range []struct {

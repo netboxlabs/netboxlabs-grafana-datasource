@@ -514,7 +514,7 @@ func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, va
 		return nil
 	}
 	if f == nil {
-		f = p.askNetBox(ctx, cacheKey, objectType, key, values)
+		f = p.askNetBox(ctx, cacheKey, objectType, key, values, fallback != nil)
 	}
 	if fallback != nil {
 		return f.orKept(*fallback, time.Now().Add(p.checkWait(ctx)))
@@ -532,8 +532,10 @@ func recheck(key string, a filterAnswer) bool {
 }
 
 // askNetBox starts askIgnored's question about key under cacheKey, joined by
-// every query asking it until it lands. Callers hold p.mu.
-func (p *Provider) askNetBox(ctx context.Context, cacheKey, objectType, key string, values []string) *filterFlight {
+// every query asking it until it lands. fresh is a question asked again past
+// a kept answer (recheck): it reads whether the table has rows as they stand
+// (rowsExist), not as another check saw them. Callers hold p.mu.
+func (p *Provider) askNetBox(ctx context.Context, cacheKey, objectType, key string, values []string, fresh bool) *filterFlight {
 	positive, negated := positiveParam(key)
 	f := &filterFlight{done: make(chan struct{})}
 	if p.filterFlights == nil {
@@ -550,7 +552,7 @@ func (p *Provider) askNetBox(ctx context.Context, cacheKey, objectType, key stri
 		if negated {
 			v = p.negationVerdict(fctx, objectType, key, positive, values)
 		} else {
-			v, reading = p.positiveVerdict(fctx, objectType, key)
+			v, reading = p.positiveVerdict(fctx, objectType, key, fresh)
 		}
 		a := filterAnswer{ignored: v == verdictIgnored, reading: reading, unsure: v == verdictUnknown && reading != readsNoBoolean, settled: v != verdictUnknown, open: v == verdictOpen}
 		if v == verdictUnknown {
@@ -816,7 +818,7 @@ type ignoredParam struct {
 // true to false between the two: true is read again, and answers another row
 // then. A first row removed meanwhile leaves the reading as NetBox's code
 // says (booleanVerdict).
-func (p *Provider) positiveVerdict(ctx context.Context, objectType, key string) (verdict, booleanReading) {
+func (p *Provider) positiveVerdict(ctx context.Context, objectType, key string, fresh bool) (verdict, booleanReading) {
 	id, invalid, ok := p.firstRow(ctx, objectType, url.Values{key: {probeValue}}, key)
 	switch {
 	case !ok:
@@ -824,7 +826,7 @@ func (p *Provider) positiveVerdict(ctx context.Context, objectType, key string) 
 	case invalid:
 		return verdictApplied, readsNoBoolean
 	case id == "":
-		return p.rowsExist(ctx, objectType), readsNoBoolean
+		return p.rowsExist(ctx, objectType, fresh), readsNoBoolean
 	}
 	first, _, ok := p.firstRow(ctx, objectType, url.Values{}, "")
 	switch {
@@ -999,14 +1001,17 @@ func badRequestNaming(err error, blame string) (bad, named bool) {
 // rowsExist is verdictApplied when objectType's list endpoint has any row
 // (firstRow): a parameter that answered no rows is applied.
 // That it has is kept for cacheTTL per branch, as rows seldom all go; that it
-// has none (verdictOpen), or a read that failed (verdictUnknown), isn't.
-func (p *Provider) rowsExist(ctx context.Context, objectType string) verdict {
+// has none (verdictOpen), or a read that failed (verdictUnknown), isn't. fresh
+// reads the rows as they stand all the same, and one that finds none drops
+// what was kept: a scope asking again past a kept answer (askNetBox) mustn't
+// take an empty table for one NetBox applies the filter to.
+func (p *Provider) rowsExist(ctx context.Context, objectType string, fresh bool) verdict {
 	ctx, branch := p.client.pinBranch(ctx)
 	key := branch + "\x00" + objectType
 	p.mu.Lock()
 	until, ok := p.rowsSeenUntil[key]
 	p.mu.Unlock()
-	if ok && time.Now().Before(until) {
+	if !fresh && ok && time.Now().Before(until) {
 		return verdictApplied
 	}
 	id, _, ok := p.firstRow(ctx, objectType, url.Values{}, "")
@@ -1014,6 +1019,9 @@ func (p *Provider) rowsExist(ctx context.Context, objectType string) verdict {
 	case !ok:
 		return verdictUnknown
 	case id == "":
+		p.mu.Lock()
+		delete(p.rowsSeenUntil, key)
+		p.mu.Unlock()
 		return verdictOpen
 	}
 	p.mu.Lock()

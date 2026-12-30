@@ -148,22 +148,38 @@ func TestResolveScope_AFailedRecheckKeepsTheAnswer(t *testing.T) {
 // Asked again while the address table is empty, NetBox's rows can't say
 // (verdictOpen). That doesn't stand in for the answer kept: a boolean custom
 // field would take any value meanwhile, and NetBox, dropping one it can't
-// read, would list every address created before the listing.
+// read, would list every address created before the listing. Nor does a
+// table another check saw rows in minutes ago count as having them: the
+// question asked again looks at the rows as they stand.
 func TestResolveScope_AnEmptyTableKeepsTheKeptAnswer(t *testing.T) {
-	var empty atomic.Bool
-	p, _ := scopeFake{empty: &empty}.start(t)
-	scope := func(v string) error {
-		_, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "cf_flag", Value: v}}, []string{"ip"}, 10)
-		return err
-	}
-	if err := scope("true"); err != nil {
-		t.Fatalf("err = %v, want the scope listed", err)
-	}
-	empty.Store(true)
-	if u := provider.Classify(scope("1")); u == nil || u.Kind != provider.ErrorKindNotABoolean {
-		t.Fatalf("1 on an empty table: classified %+v, want refused as not a boolean, as the kept answer says", u)
-	}
-	if err := scope("false"); err != nil {
-		t.Errorf("false on an empty table: err = %v, want the scope listed", err)
+	for _, tc := range []struct {
+		name string
+		warm bool // a check of another filter has seen rows in the table
+	}{{"rows unseen", false}, {"rows seen by another check", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var empty atomic.Bool
+			p, _ := scopeFake{empty: &empty}.start(t)
+			scope := func(f provider.Filter) error {
+				_, err := p.ResolveScope(context.Background(), []provider.Filter{f}, []string{"ip"}, 10)
+				return err
+			}
+			if tc.warm {
+				if err := scope(provider.Filter{Field: "cf_owner_ref", Value: "acme"}); err != nil {
+					t.Fatalf("err = %v, want the scope listed", err)
+				}
+			}
+			if err := scope(provider.Filter{Field: "cf_flag", Value: "true"}); err != nil {
+				t.Fatalf("err = %v, want the scope listed", err)
+			}
+			empty.Store(true)
+			for i := range 2 {
+				if u := provider.Classify(scope(provider.Filter{Field: "cf_flag", Value: "1"})); u == nil || u.Kind != provider.ErrorKindNotABoolean {
+					t.Fatalf("1 on an empty table, evaluation %d: classified %+v, want refused as not a boolean, as the kept answer says", i+1, u)
+				}
+			}
+			if err := scope(provider.Filter{Field: "cf_flag", Value: "false"}); err != nil {
+				t.Errorf("false on an empty table: err = %v, want the scope listed", err)
+			}
+		})
 	}
 }

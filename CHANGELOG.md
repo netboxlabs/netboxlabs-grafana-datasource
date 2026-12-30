@@ -19,7 +19,8 @@
   scope also refuses a paging or shaping parameter that would cost it
   addresses, such as `offset` or `fields`. On a slow NetBox, other queries send
   the filter unchecked after 2 s; a scope waits, and fails if NetBox can't
-  answer in time.
+  answer in time. A scope asks again about a custom field's filter each time,
+  so one deleted meanwhile is refused at once.
 - **A filter value NetBox refuses, or a branch it doesn't have, is the query's
   fault.** Such a query (an id of `abc`, say) failed with status 500, as if the
   datasource had broken. It is now a 400, and a refused value's message names

@@ -190,7 +190,9 @@ datasources:
 > row. Filters the schema lists are sent as they are. Any other, every `cf_` filter
 > included, is checked with a few one-row requests to NetBox, and the answer is kept for
 > five minutes. While NetBox is slow to answer, the filter runs unchecked, except in an
-> IP-enrichment scope, which waits for the answer and fails if it can't get one. A
+> IP-enrichment scope, which waits for the answer and fails if it can't get one. A scope
+> also asks again about a `cf_` filter each time, as its custom field may have been deleted
+> since; while NetBox is slow to answer again, the answer it gave before is used. A
 > true-or-false filter takes one `true` or `false`; a value NetBox would drop, such as a
 > typo or `1`, or both at once, fails the query. A variable's **All** on one needs a Custom
 > all value of `$__all`.

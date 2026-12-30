@@ -1108,6 +1108,13 @@ func queryErrorMessage(err error, viaProxy bool) string {
 		case provider.ErrorKindNotListable:
 			return "This object type can't be queried — the NetBox endpoint doesn't support listing (HTTP 405). It may be an action endpoint, not a queryable collection."
 		case provider.ErrorKindInvalidBranch:
+			// NetBox takes a schema id only, and a name is turned into one by
+			// reading its branch list: without the token's permission to read
+			// it, a real branch's name fails too, so the message can't say the
+			// branch is wrong.
+			if u.BranchListForbidden {
+				return "NetBox didn't accept that branch, and the datasource's API token can't read NetBox's branch list, so a branch name can't be turned into its schema id or checked. Use the branch's schema id, or give the token's user view permission on branches."
+			}
 			return "NetBox didn't recognize that branch. Check the branch name or schema id against the branch list."
 		case provider.ErrorKindBadRequest:
 			return "NetBox rejected this query (HTTP 400). Check the filters and try again."
@@ -1273,17 +1280,20 @@ func (d *Datasource) queryErrorResponse(err error) backend.DataResponse {
 // is a bad request, and saying otherwise tells the reader to retry something
 // only they can fix: one the plugin refuses, one NetBox refuses naming one of
 // the query's filters (an id of "abc"), or a branch NetBox's branch list says
-// it doesn't have. A 400 naming none (a proxy's page) may not be the query's,
-// so it stays StatusInternal, as does a refused branch the list couldn't
-// confirm missing: a real branch's name goes untranslated when the list
-// couldn't be read. object-types-unreadable is an annotation refusal, but of a
+// it doesn't have, or one refused while the token can't read that list: only
+// a schema id can work then, or a token that may read it. A 400 naming none (a
+// proxy's page) may not be the query's, so it stays StatusInternal, as does a
+// refused branch the list couldn't confirm missing: a real branch's name goes
+// untranslated when the list couldn't be read, and a retry may read it.
+// object-types-unreadable is an annotation refusal, but of a
 // read that failed upstream, often in passing, so it is StatusInternal too.
 func queryErrorStatus(err error) backend.Status {
 	// A refusal belongs with the settled facts about what was asked for:
 	// whether the upstream refused a filter's value or the backend can't
 	// express the filter, the query is what has to change, and no retry will
 	// help. So does a capability the backend lacks, an object type the replica
-	// doesn't carry, or a branch NetBox's branch list says it doesn't have.
+	// doesn't carry, or a branch NetBox's branch list says it doesn't have, or
+	// one refused while the token can't read that list.
 	if u := provider.Classify(err); u != nil {
 		switch {
 		case u.Kind == provider.ErrorKindAnnotation && u.AnnotationReason == provider.AnnotationReasonObjectTypesUnreadable:
@@ -1293,7 +1303,7 @@ func queryErrorStatus(err error) backend.Status {
 			u.Kind == provider.ErrorKindIDFilterIgnored, u.Kind == provider.ErrorKindTooManyIDs,
 			u.Kind == provider.ErrorKindUnknownFilter, u.Kind == provider.ErrorKindNotAFilter,
 			u.Kind == provider.ErrorKindNotABoolean, u.Kind == provider.ErrorKindIgnoredValue,
-			u.Kind == provider.ErrorKindRefusedValue, u.Kind == provider.ErrorKindInvalidBranch && u.BranchMissing:
+			u.Kind == provider.ErrorKindRefusedValue, u.Kind == provider.ErrorKindInvalidBranch && (u.BranchMissing || u.BranchListForbidden):
 			return backend.StatusBadRequest
 		}
 	}

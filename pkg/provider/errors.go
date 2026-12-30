@@ -197,6 +197,12 @@ type UpstreamError struct {
 	// branch list, read after the refusal, has no such branch: the query is
 	// what has to change.
 	BranchMissing bool
+	// BranchListForbidden is set only for ErrorKindInvalidBranch, when the
+	// upstream refuses its branch list for a permission the datasource's
+	// credentials lack: a branch name can't be turned into the id the upstream
+	// takes, nor the branch checked. The query (by id) or the credentials have
+	// to change.
+	BranchListForbidden bool
 	// APIMissing is set only for ErrorKindNotFound, when the upstream's API
 	// root answered 404 too: the datasource's URL is what has to change.
 	APIMissing bool

@@ -132,9 +132,9 @@ func TestResolveBranch_FollowsPagination(t *testing.T) {
 }
 
 // A transient branch-list failure (5xx/timeout) must not be cached like a real
-// result: fetchBranches reports ok=false so resolveBranch retries soon instead
+// result: fetchBranches reports an error so resolveBranch retries soon instead
 // of blocking resolution for the full TTL. A 404 (branching absent) is an
-// authoritative empty result (ok=true).
+// authoritative empty result (no error).
 func TestFetchBranches_TransientVsAuthoritative(t *testing.T) {
 	client := func(status int, body string) *Client {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -147,14 +147,14 @@ func TestFetchBranches_TransientVsAuthoritative(t *testing.T) {
 		return NewClient(srv.URL, "t", &http.Client{Timeout: 5 * time.Second})
 	}
 
-	if _, _, absent, _, ok := client(http.StatusInternalServerError, `oops`).fetchBranches(context.Background()); ok || absent {
-		t.Errorf("5xx should be a transient failure: ok=%v absent=%v, want false/false", ok, absent)
+	if _, _, absent, _, err := client(http.StatusInternalServerError, `oops`).fetchBranches(context.Background()); err == nil || absent {
+		t.Errorf("5xx should be a transient failure: err=%v absent=%v, want an error/false", err, absent)
 	}
-	if names, _, absent, _, ok := client(http.StatusNotFound, `{"detail":"Not found."}`).fetchBranches(context.Background()); !ok || !absent || len(names) != 0 {
-		t.Errorf("404 should be authoritative absence: ok=%v absent=%v names=%d, want true/true/0", ok, absent, len(names))
+	if names, _, absent, _, err := client(http.StatusNotFound, `{"detail":"Not found."}`).fetchBranches(context.Background()); err != nil || !absent || len(names) != 0 {
+		t.Errorf("404 should be authoritative absence: err=%v absent=%v names=%d, want nil/true/0", err, absent, len(names))
 	}
-	if names, _, absent, complete, ok := client(0, `{"count":1,"next":null,"results":[{"name":"b","schema_id":"s1"}]}`).fetchBranches(context.Background()); !ok || absent || !complete || names["b"] != "s1" {
-		t.Errorf("success should populate: ok=%v absent=%v names=%v, want true/false/{b:s1}", ok, absent, names)
+	if names, _, absent, complete, err := client(0, `{"count":1,"next":null,"results":[{"name":"b","schema_id":"s1"}]}`).fetchBranches(context.Background()); err != nil || absent || !complete || names["b"] != "s1" {
+		t.Errorf("success should populate: err=%v absent=%v names=%v, want nil/false/{b:s1}", err, absent, names)
 	}
 }
 

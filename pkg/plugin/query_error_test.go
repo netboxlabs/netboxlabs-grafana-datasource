@@ -526,6 +526,11 @@ func TestQueryError_NetBoxRefusalsAreBadRequests(t *testing.T) {
 			`NetBox refused the value of "id" on dcim/devices (HTTP 400). Check that filter's value and try again.`},
 		{"a branch NetBox doesn't have", &netbox.APIError{Status: 400, URL: "http://nb/api/dcim/devices/", Body: `{"detail":"Invalid branch identifier: nope-branch"}`, BranchMissing: true},
 			"NetBox didn't recognize that branch. Check the branch name or schema id against the branch list."},
+		// The token can't read the branch list: a name can't be turned into
+		// the schema id NetBox takes, real or not. The query (by schema id)
+		// or the token is what changes, and no retry would help.
+		{"a branch the token can't look up", &netbox.APIError{Status: 400, URL: "http://nb/api/dcim/devices/", Body: `{"detail":"Invalid branch identifier: demo-branch"}`, BranchListForbidden: true},
+			"NetBox didn't accept that branch, and the datasource's API token can't read NetBox's branch list, so a branch name can't be turned into its schema id or checked. Use the branch's schema id, or give the token's user view permission on branches."},
 	} {
 		if got := queryErrorMessage(tc.err, false); got != tc.want {
 			t.Errorf("%s: message = %q, want %q", tc.name, got, tc.want)

@@ -42,6 +42,10 @@ type Client struct {
 	// whole list (branchMissing).
 	branchReadAt, branchFailedAt time.Time
 	branchComplete               bool
+	// branchForbidden records that the latest read of the branch list was
+	// refused for a permission the token's user lacks (permissionDenied): a
+	// name can't be resolved, nor a refusal checked.
+	branchForbidden bool
 }
 
 // NewClient builds a NetBox API client over the given HTTP client. base may
@@ -309,7 +313,7 @@ func (c *Client) getBytes(ctx context.Context, rawURL string) ([]byte, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := &APIError{Status: resp.StatusCode, URL: rawURL, Body: snippet(body)}
 		if branch != "" && apiErr.invalidBranch() {
-			apiErr.BranchMissing = c.branchMissing(ctx, provider.BranchFromContext(ctx), branch)
+			apiErr.BranchMissing, apiErr.BranchListForbidden = c.branchMissing(ctx, provider.BranchFromContext(ctx), branch)
 		}
 		return nil, apiErr
 	}
@@ -326,36 +330,39 @@ const branchRecheckAge = 5 * time.Second
 // have been read (resolveBranch then sends a name as it is) or may predate the
 // branch. So it is read again, unless just read; the read is kept, so the
 // next query sends a branch made meanwhile by its schema id. A list that
-// can't be read says nothing.
-func (c *Client) branchMissing(ctx context.Context, raw, sent string) bool {
+// can't be read says nothing, but one refused for a permission the token's
+// user lacks says why the branch can't be checked: forbidden (branchForbidden).
+func (c *Client) branchMissing(ctx context.Context, raw, sent string) (missing, forbidden bool) {
 	c.branchMu.Lock()
 	defer c.branchMu.Unlock()
 	if time.Since(c.branchReadAt) > branchRecheckAge {
 		// A read that just failed isn't tried again on each refusal, every
 		// branch's resolution waiting on it: after branchRetryTTL, as there.
 		if time.Since(c.branchFailedAt) < branchRetryTTL {
-			return false
+			return false, c.branchForbidden
 		}
-		names, ids, absent, complete, ok := c.fetchBranches(ctx)
-		if !ok {
-			c.branchReadFailed(ctx)
-			return false
+		names, ids, absent, complete, err := c.fetchBranches(ctx)
+		if err != nil {
+			c.branchReadFailed(ctx, err)
+			return false, c.branchForbidden
 		}
 		c.keepBranches(names, ids, absent, complete)
 	}
 	// A list read in part may hold the branch in the part not read.
 	if c.branchingAbsent || !c.branchComplete {
-		return false
+		return false, false
 	}
 	_, named := c.branchNames[raw]
-	return !named && !c.branchIDs[raw] && !c.branchIDs[sent]
+	return !named && !c.branchIDs[raw] && !c.branchIDs[sent], false
 }
 
-// branchReadFailed records a branch list read that failed, unless the caller
-// left (ctx ended): that says nothing of NetBox. Neither branchMissing nor
-// resolveBranch reads the list again for branchRetryTTL, even should the cache
-// expire meanwhile. The caller holds branchMu.
-func (c *Client) branchReadFailed(ctx context.Context) {
+// branchReadFailed records a branch list read that failed (err), unless the
+// caller left (ctx ended): that says nothing of NetBox. Neither branchMissing
+// nor resolveBranch reads the list again for branchRetryTTL, even should the
+// cache expire meanwhile. branchForbidden says whether it was refused for a
+// permission the token's user lacks: a read failing otherwise says nothing of
+// the permission, which may have been given since. The caller holds branchMu.
+func (c *Client) branchReadFailed(ctx context.Context, err error) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -363,12 +370,35 @@ func (c *Client) branchReadFailed(ctx context.Context) {
 	if retry := c.branchFailedAt.Add(branchRetryTTL); c.branchExpiry.Before(retry) {
 		c.branchExpiry = retry
 	}
+	c.branchForbidden = permissionDenied(err)
+}
+
+// permissionDeniedDetail is Django REST framework's detail for a request the
+// user may not make, which NetBox answers with 403.
+const permissionDeniedDetail = "You do not have permission to perform this action."
+
+// permissionDenied reports whether err is NetBox refusing a request for a
+// permission the token's user lacks: a 403 with permissionDeniedDetail.
+// NetBox refuses an invalid token with 403 too ("Invalid token"), and a proxy
+// may refuse a path; neither is a permission to give. A NetBox answering in
+// another language isn't matched, and the refusal stays unexplained, as when
+// the list can't be read.
+func permissionDenied(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
+		return false
+	}
+	var body struct {
+		Detail string `json:"detail"`
+	}
+	return json.Unmarshal([]byte(apiErr.Body), &body) == nil && body.Detail == permissionDeniedDetail
 }
 
 // keepBranches caches a branch list read for branchTTL. The caller holds
 // branchMu.
 func (c *Client) keepBranches(names map[string]string, ids map[string]bool, absent, complete bool) {
 	c.branchNames, c.branchIDs, c.branchingAbsent, c.branchComplete = names, ids, absent, complete
+	c.branchForbidden = false
 	c.branchExpiry = time.Now().Add(branchTTL)
 	c.branchReadAt = time.Now()
 }
@@ -407,10 +437,10 @@ func (c *Client) resolveBranch(ctx context.Context, value string) string {
 	c.branchMu.Lock()
 	defer c.branchMu.Unlock()
 	if c.branchNames == nil || time.Now().After(c.branchExpiry) {
-		if names, ids, absent, complete, ok := c.fetchBranches(ctx); ok {
+		if names, ids, absent, complete, err := c.fetchBranches(ctx); err == nil {
 			c.keepBranches(names, ids, absent, complete)
 		} else {
-			c.branchReadFailed(ctx)
+			c.branchReadFailed(ctx, err)
 			// Transient failure (timeout/5xx): keep any prior cache and retry
 			// soon rather than blocking resolution for the full branchTTL.
 			if c.branchNames == nil {
@@ -466,12 +496,12 @@ func (c *Client) pinBranch(ctx context.Context) (context.Context, string) {
 // known schema ids. The fetch carries no branch header (the list lives on main)
 // and is flagged to skip resolution, so it does not recurse through
 // resolveBranch. absent reports an authoritative 404 (netbox-branching is not
-// installed); ok is false when the list could not be read, and the maps are
-// then empty and callers pass values through. complete is false when only part
+// installed); err is why the list could not be read, and the maps are then
+// empty and callers pass values through. complete is false when only part
 // of it may have been: past maxBranchPages, a page with no results (a {} or
 // null an envelope doesn't refuse), an entry that names no schema id, or fewer
 // entries than the last page counts, or no count.
-func (c *Client) fetchBranches(ctx context.Context) (names map[string]string, ids map[string]bool, absent, complete, ok bool) {
+func (c *Client) fetchBranches(ctx context.Context) (names map[string]string, ids map[string]bool, absent, complete bool, err error) {
 	names = map[string]string{}
 	ids = map[string]bool{}
 	var skipped bool
@@ -484,13 +514,14 @@ func (c *Client) fetchBranches(ctx context.Context) (names map[string]string, id
 		page, err := c.getListPage(ctx, next)
 		if err != nil {
 			// 404 means branching isn't installed: an authoritative empty result
-			// (cache it). Anything else (5xx/timeout/network) is transient, so
-			// report failure and let the caller retry soon.
+			// (cache it). Anything else is the caller's to record
+			// (branchReadFailed): the list refused for a permission, or a
+			// failure (5xx/timeout/network) to retry soon.
 			var apiErr *APIError
 			if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
-				return names, ids, true, true, true
+				return names, ids, true, true, nil
 			}
-			return names, ids, false, false, false
+			return names, ids, false, false, err
 		}
 		if page.Results == nil {
 			skipped = true
@@ -512,13 +543,13 @@ func (c *Client) fetchBranches(ctx context.Context) (names map[string]string, id
 		}
 		if page.Next == nil {
 			counted := page.Count != nil && read >= *page.Count
-			return names, ids, false, !skipped && counted, true
+			return names, ids, false, !skipped && counted, nil
 		}
 		if next, err = c.nextPageURL(next, *page.Next); err != nil {
-			return names, ids, false, false, false
+			return names, ids, false, false, err
 		}
 	}
-	return names, ids, false, false, true
+	return names, ids, false, false, nil
 }
 
 // BranchingInstalled probes the netbox-branching branches endpoint to detect
@@ -558,8 +589,10 @@ type APIError struct {
 	URL    string
 	Body   string
 	// BranchMissing is set on a refused branch (invalidBranch) when the branch
-	// list, read after the refusal, has no such branch (branchMissing).
-	BranchMissing bool
+	// list, read after the refusal, has no such branch (branchMissing), and
+	// BranchListForbidden when NetBox refuses the list for a permission the
+	// token's user lacks (permissionDenied).
+	BranchMissing, BranchListForbidden bool
 }
 
 // invalidBranch reports netbox-branching's 400 for a branch it doesn't take.
@@ -658,10 +691,11 @@ func (e *APIError) Classification() *provider.UpstreamError {
 		// netbox-branching rejects an unknown branch with this exact 400. The
 		// Branch field accepts a branch name or schema id (names resolve to the
 		// schema id); a 400 here means neither matched a branch the plugin knew
-		// of, and BranchMissing whether the branch list confirms there's none.
+		// of, BranchMissing whether the branch list confirms there's none, and
+		// BranchListForbidden whether the token's user may not read the list.
 		if e.invalidBranch() {
 			c.Kind = provider.ErrorKindInvalidBranch
-			c.BranchMissing = e.BranchMissing
+			c.BranchMissing, c.BranchListForbidden = e.BranchMissing, e.BranchListForbidden
 			return c
 		}
 		c.Kind = provider.ErrorKindBadRequest

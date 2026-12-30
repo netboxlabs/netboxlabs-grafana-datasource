@@ -301,7 +301,9 @@ catalog target matrix (darwin/windows/arm).
 If your NetBox runs the [netbox-branching](https://github.com/netboxlabs/netbox-branching)
 plugin, set a query's **Branch** field to a branch **name** or **schema id** to read that
 branch's state instead of main (via the `X-NetBox-Branch` header). Leave it empty, or use
-`main`, for the default branch.
+`main`, for the default branch. NetBox takes a schema id only, and a name is turned into one
+by reading NetBox's branch list, so a name needs a token whose user has view permission on
+branches. Without it, use the schema id.
 
 For a branch picker, add a dashboard **variable** (type Query → NetBox → object type
 `plugins/branching/branches`, value field `schema_id`, text field `name`) and put `$branch`

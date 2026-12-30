@@ -318,6 +318,13 @@ plugin catalog and signed by Grafana (Cloud cannot load private/unsigned plugins
   replica-cache and its URL instead. Nothing else in the plugin needs configuring: the
   backend builds its HTTP client from the Grafana SDK, which applies the proxy.
 
+- **NetBox behind an IP allow list** (a NetBox Cloud prefix list, say): add the stack's
+  [egress addresses](https://grafana.com/docs/grafana-cloud/platform/security-and-account-management/security-and-access/allow-list/)
+  for the `grafana` service in its region, which Grafana changes from time to time, or route
+  the datasource through PDC (above) and allow the address the agent reaches NetBox from.
+  Until then **Save & test** and panels read "NetBox's IP allow list refused the address…",
+  not an authentication failure: the API token never reached NetBox.
+
 The backend ships binaries for `linux/amd64` and `linux/arm64` (Cloud) plus the full
 catalog target matrix (darwin/windows/arm).
 

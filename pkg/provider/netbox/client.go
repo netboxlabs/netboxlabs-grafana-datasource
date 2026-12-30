@@ -595,6 +595,36 @@ type APIError struct {
 	BranchMissing, BranchListForbidden bool
 }
 
+// The answer the edge in front of a NetBox Cloud NetBox gives a request from
+// an address that isn't on the NetBox's IP allow list: 403, with this error
+// and reason. The request never reaches NetBox, whose own 403 carries a
+// detail instead.
+const (
+	ipNotAllowedError  = "Access denied"
+	ipNotAllowedReason = "IP not in allow list"
+)
+
+// ipNotAllowed reports whether e is that refusal. It says nothing about the
+// token, which NetBox never saw. The edge's other refusals, such as its check
+// failing, aren't matched: adding an address wouldn't help.
+func (e *APIError) ipNotAllowed() bool {
+	if e.Status != http.StatusForbidden {
+		return false
+	}
+	var body struct {
+		Error  string `json:"error"`
+		Reason string `json:"reason"`
+	}
+	return json.Unmarshal([]byte(e.Body), &body) == nil && body.Error == ipNotAllowedError && body.Reason == ipNotAllowedReason
+}
+
+// allowListRefused reports whether err is an IP allow list's refusal
+// (ipNotAllowed), however wrapped.
+func allowListRefused(err error) bool {
+	apiErr, ok := errors.AsType[*APIError](err)
+	return ok && apiErr.ipNotAllowed()
+}
+
 // invalidBranch reports netbox-branching's 400 for a branch it doesn't take.
 func (e *APIError) invalidBranch() bool {
 	return e.Status == http.StatusBadRequest && strings.Contains(e.Body, "Invalid branch identifier")
@@ -701,6 +731,9 @@ func (e *APIError) Classification() *provider.UpstreamError {
 		c.Kind = provider.ErrorKindBadRequest
 	case 401, 403:
 		c.Kind = provider.ErrorKindAuth
+		if e.ipNotAllowed() {
+			c.Kind = provider.ErrorKindIPNotAllowed
+		}
 	case 404:
 		c.Kind = provider.ErrorKindNotFound
 	case 405:

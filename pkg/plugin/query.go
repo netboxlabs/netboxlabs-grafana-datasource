@@ -774,6 +774,8 @@ func healthErrorMessage(err error, viaProxy bool) string {
 		switch u.Kind {
 		case provider.ErrorKindAuth:
 			return "Authentication failed (check API token)"
+		case provider.ErrorKindIPNotAllowed:
+			return ipNotAllowedMessage(viaProxy)
 		case provider.ErrorKindNotFound:
 			return "NetBox API not found at this URL (check the base URL)"
 		}
@@ -809,6 +811,18 @@ func proxiedCauseFor(err error, service string) (cause string, proxyAtFault bool
 		cause = strings.Replace(cause, "NetBox", service, 1)
 	}
 	return cause, proxyAtFault
+}
+
+// ipNotAllowedMessage says an IP allow list in front of NetBox refused the
+// address the datasource connects from (provider.ErrorKindIPNotAllowed), for
+// queries and Save & test alike. The token never reached NetBox, so it says
+// which address to allow instead: through the secure socks proxy, NetBox sees
+// the proxy's.
+func ipNotAllowedMessage(viaProxy bool) string {
+	if viaProxy {
+		return "NetBox's IP allow list refused the address the secure socks proxy connects from (HTTP 403), so the API token wasn't checked. Add that address to the allow list; on Grafana Cloud, it's the address the PDC agent reaches NetBox from."
+	}
+	return "NetBox's IP allow list refused the address Grafana connects from (HTTP 403), so the API token wasn't checked. Add that address to the allow list; on Grafana Cloud, add the stack's outbound IP addresses."
 }
 
 // proxyNeverTried reports whether a cause stopped the request before the proxy
@@ -1120,6 +1134,8 @@ func queryErrorMessage(err error, viaProxy bool) string {
 			return "NetBox rejected this query (HTTP 400). Check the filters and try again."
 		case provider.ErrorKindAuth:
 			return "Authentication failed (check the API token)."
+		case provider.ErrorKindIPNotAllowed:
+			return ipNotAllowedMessage(viaProxy)
 		case provider.ErrorKindNotFound:
 			if u.APIMissing {
 				return "There's no NetBox API at the datasource's URL: its API root answered HTTP 404. Check the URL in the datasource settings."

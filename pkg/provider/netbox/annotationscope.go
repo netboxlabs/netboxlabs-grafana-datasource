@@ -208,6 +208,9 @@ func scopeValues(scope []string) []string {
 // the instance doesn't report is an UnknownObjectTypeError, as it is for the
 // Object types field. A map that can't be read is not an error: the scope
 // carries on with TypeID 0, and its reads filter by the type's name instead.
+// An IP allow list's refusal of it is (allowListRefused): every other read
+// would meet it too, and a whole type's scope, which needs the map, would be
+// refused as a map the token can't read.
 func (p *Provider) scopeType(ctx context.Context, raw string, set bool) (*resolvedScope, error) {
 	typ := normalizeObjectType(raw)
 	switch {
@@ -220,7 +223,7 @@ func (p *Provider) scopeType(ctx context.Context, raw string, set bool) (*resolv
 	}
 	ids, err := p.objectTypeIDMap(ctx)
 	if err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || allowListRefused(err) {
 			return nil, err
 		}
 		log.DefaultLogger.Debug("netbox: could not read NetBox object-type ids; the annotation scope's type goes by name",

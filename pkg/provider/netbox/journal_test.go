@@ -54,7 +54,8 @@ type journalServer struct {
 	rows          []journalRow
 	changes       []loggedChange
 	users         map[int64]string
-	journalStatus int // non-zero: the journal answers this status
+	journalStatus int    // non-zero: the journal answers this status
+	refuseBody    string // non-empty: what a refused path answers, in place of {"detail":"nope"}
 	usersStatus   int
 	typesStatus   int
 	branches      string
@@ -95,7 +96,11 @@ func (s *journalServer) start(t *testing.T) *Provider {
 		s.mu.Unlock()
 		refuse := func(status int) {
 			w.WriteHeader(status)
-			_, _ = fmt.Fprint(w, `{"detail":"nope"}`)
+			body := `{"detail":"nope"}`
+			if s.refuseBody != "" {
+				body = s.refuseBody
+			}
+			_, _ = fmt.Fprint(w, body)
 		}
 		switch path {
 		case "core/object-types":

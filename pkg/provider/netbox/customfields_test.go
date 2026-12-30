@@ -1060,6 +1060,9 @@ func TestCustomFieldsFailureTTL(t *testing.T) {
 		ttl  time.Duration
 	}{
 		{"forbidden is settled", &APIError{Status: 403}, schemaTTL},
+		// The edge's, not NetBox's: the allow list may let the address in
+		// within the minute.
+		{"an IP allow list's refusal is not", &APIError{Status: 403, Body: ipNotAllowedBody}, customFieldsRetryTTL},
 		{"not found is settled", &APIError{Status: 404}, schemaTTL},
 		{"method not allowed is settled", &APIError{Status: 405}, schemaTTL},
 		{"request timeout is not", &APIError{Status: 408}, customFieldsRetryTTL},

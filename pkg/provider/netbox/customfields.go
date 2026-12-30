@@ -142,14 +142,16 @@ func (e customFieldTypesEntry) index() customFieldIndex {
 //
 // The settled list is enumerated rather than "any 4xx" because a 4xx is not
 // one thing: 408 and 429 are explicitly transient, and an unlisted status is
-// safer retried in a minute than believed for thirty.
+// safer retried in a minute than believed for thirty. An IP allow list's 403
+// (ipNotAllowed) isn't NetBox's answer either: the address may be let in within
+// the minute.
 //
 // Caller cancellation never reaches here: the fetch runs detached from the
 // starter's context (see customFieldsFlight), so the only deadline it can hit
 // is its own budget, which is a statement about NetBox, not about the caller.
 func customFieldsFailureTTL(err error) time.Duration {
 	var apiErr *APIError
-	if errors.As(err, &apiErr) {
+	if errors.As(err, &apiErr) && !apiErr.ipNotAllowed() {
 		switch apiErr.Status {
 		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusGone:

@@ -162,7 +162,8 @@ func (p *Provider) journalEntries(ctx context.Context, spec provider.ChangeSpec,
 }
 
 // journalRead reads one journal query, tr's, keeping the entries the read's
-// types and the scope allow. A 403 is journal-forbidden. It walks the pages as
+// types and the scope allow. A 403 is journal-forbidden, bar an IP allow
+// list's (ipNotAllowed), which isn't the token's. It walks the pages as
 // the change-log reads do, so an entry written mid-read can't repeat a row at a
 // page boundary and push an older entry out of the limit. It stops at limit
 // kept entries, not limit rows, with room for the scan cap's rows past limit:
@@ -190,7 +191,7 @@ func (p *Provider) journalRead(ctx context.Context, q url.Values, tr typeRead, s
 	})
 	if err != nil {
 		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden {
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden && !apiErr.ipNotAllowed() {
 			return nil, &AnnotationError{Reason: provider.AnnotationReasonJournalForbidden}
 		}
 		return nil, err
@@ -251,10 +252,11 @@ func (p *Provider) journalAuthors(ctx context.Context, entries []journalEntry) m
 	return names
 }
 
-// refused reports whether NetBox refused the token: a 401 or a 403.
+// refused reports whether NetBox refused the token: a 401 or a 403, bar an IP
+// allow list's (ipNotAllowed), which NetBox never sent.
 func refused(err error) bool {
 	var apiErr *APIError
-	return errors.As(err, &apiErr) && (apiErr.Status == http.StatusUnauthorized || apiErr.Status == http.StatusForbidden)
+	return errors.As(err, &apiErr) && (apiErr.Status == http.StatusUnauthorized || apiErr.Status == http.StatusForbidden) && !apiErr.ipNotAllowed()
 }
 
 // authorsFailedRecently reports whether the author lookup was refused on

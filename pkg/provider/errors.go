@@ -81,6 +81,12 @@ const (
 	// value given (Filter, ObjectType): one it doesn't have, or a boolean one
 	// that can't read the value, where its answers couldn't say which.
 	ErrorKindIgnoredValue ErrorKind = "ignored-value"
+	// ErrorKindUncheckedFilter is a filter of an IP-enrichment scope the
+	// upstream didn't say in time whether it applies (Filter, ObjectType), or
+	// whose answers couldn't settle it: Status, when it failed the check. A
+	// scope is never listed with a filter unchecked: one the upstream ignores
+	// would widen it to every address. It isn't known to be the query's.
+	ErrorKindUncheckedFilter ErrorKind = "unchecked-filter"
 	// ErrorKindRefusedValue is a filter of the query whose value the upstream
 	// refused (400), naming the filter (Filter, ObjectType): an id of "abc", a
 	// site_id that isn't one. A 400 that names none of the query's filters, such

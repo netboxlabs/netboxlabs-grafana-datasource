@@ -633,6 +633,30 @@ func TestQueryError_UnknownFilter(t *testing.T) {
 	}
 }
 
+// A scope filter NetBox couldn't be asked about in time isn't the query's
+// fault, so it stays the datasource's failure, but the message names the
+// filter and says why the scope wasn't listed.
+func TestQueryError_UncheckedFilter(t *testing.T) {
+	err := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindUncheckedFilter, Filter: "tennant", ObjectType: "ipam/ip-addresses"}}
+	want := `Couldn't check the filter "tennant" on ipam/ip-addresses with NetBox, so the scope wasn't listed: a filter NetBox ignores would widen it to every address. NetBox didn't answer in time, or its answers couldn't settle it. Try again: an answer that comes late is kept. If NetBox is slow, raise Timeout in the datasource settings.`
+	if got := queryErrorMessage(err, false); got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if got := queryErrorStatus(err); got != backend.StatusInternal {
+		t.Errorf("status = %v, want internal", got)
+	}
+	// NetBox failing the check, rather than slow to answer it: raising
+	// Timeout wouldn't help, so the message doesn't say to.
+	err = classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindUncheckedFilter, Filter: "tennant", ObjectType: "ipam/ip-addresses", Status: 500}}
+	want = `Couldn't check the filter "tennant" on ipam/ip-addresses with NetBox, so the scope wasn't listed: a filter NetBox ignores would widen it to every address. NetBox, or a proxy in front of it, failed the check with HTTP 500.`
+	if got := queryErrorMessage(err, false); got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if got := queryErrorStatus(err); got != backend.StatusInternal {
+		t.Errorf("status = %v, want internal", got)
+	}
+}
+
 // A long id list read in batches on an object type whose endpoint ignored the
 // id filter is the query's to change, not an outage: its own message, a 400.
 // It doesn't suggest fewer ids: a shorter list is read unbatched, unchecked,

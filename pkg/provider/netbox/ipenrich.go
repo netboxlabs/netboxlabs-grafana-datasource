@@ -1550,8 +1550,9 @@ func (p *Provider) ResolveIPs(ctx context.Context, ips []string, fields []string
 // the row set, and there is nothing to stand.
 //
 // A filter NetBox would ignore is refused before the listing (checkScopeFilters):
-// it would widen the scope, not narrow it. A value NetBox refuses in one of the
-// filters is the query's (refusedFilter).
+// it would widen the scope, not narrow it. So is one NetBox hasn't settled by
+// the scope's deadline: it is never sent unchecked. A value NetBox refuses in
+// one of the filters is the query's (refusedFilter).
 func (p *Provider) ResolveScope(ctx context.Context, filters []provider.Filter, fields []string, limit int) (*provider.Result, error) {
 	res, err := p.resolveScope(ctx, filters, fields, limit)
 	return res, refusedFilter(err, "ipam/ip-addresses", filters)

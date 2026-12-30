@@ -3,6 +3,7 @@ package netbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/bits"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -210,6 +212,7 @@ var fakeNetBoxFilters = map[string]fakeFilter{
 type scopeFake struct {
 	schema                    string
 	schemaStatus, probeStatus int
+	probeBody                 string // the body of a probeStatus other than 200
 	filters                   map[string]fakeFilter
 	empty                     *atomic.Bool
 	drift                     bool
@@ -360,6 +363,7 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 		n := c.probes.Add(1)
 		if s := status(f.probeStatus); s != http.StatusOK {
 			w.WriteHeader(s)
+			_, _ = w.Write([]byte(f.probeBody))
 			return
 		}
 		for k, vs := range q {
@@ -556,7 +560,8 @@ func TestResolveScope_AsksAnOlderNetBox(t *testing.T) {
 }
 
 // Without a schema every filter is asked about, so a misspelled one is still
-// refused; when NetBox can't answer either, the scope is listed as before.
+// refused; when NetBox can't answer either, the scope isn't listed: the
+// filter can't be checked.
 func TestResolveScope_AsksNetBoxWithoutASchema(t *testing.T) {
 	for _, fake := range []scopeFake{
 		{schemaStatus: http.StatusForbidden},
@@ -572,12 +577,13 @@ func TestResolveScope_AsksNetBoxWithoutASchema(t *testing.T) {
 			t.Errorf("err = %v, want parent listed", err)
 		}
 	}
-	p, c := scopeFake{schemaStatus: http.StatusForbidden, probeStatus: http.StatusForbidden}.start(t)
-	if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "tennant", Value: "acme"}}, []string{"ip"}, 10); err != nil {
-		t.Fatalf("err = %v, want the scope listed unchecked", err)
+	p, c := scopeFake{schemaStatus: http.StatusForbidden, probeStatus: http.StatusInternalServerError}.start(t)
+	_, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}}, []string{"ip"}, 10)
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUncheckedFilter || u.Filter != "parent" {
+		t.Fatalf("err = %v, want parent refused as unchecked", err)
 	}
-	if n := c.listings.Load(); n != 1 {
-		t.Errorf("the listing ran %d times, want 1", n)
+	if n := c.listings.Load(); n != 0 {
+		t.Errorf("the listing ran %d times, want none", n)
 	}
 }
 
@@ -763,6 +769,184 @@ func TestQuery_SlowNetBoxDoesntHoldTheQuery(t *testing.T) {
 	}
 	if n := c.probes.Load(); n != 5 {
 		t.Errorf("NetBox was asked %d times, want 5: the first query's question, once", n)
+	}
+}
+
+// A scope waits for NetBox's answers past namesWait, to the query's deadline:
+// on a NetBox slower than namesWait, cold, a filter it ignores is refused on
+// the first evaluation instead of widening the scope to every address, and
+// one it applies lists the scope. The schema is waited on as long.
+func TestResolveScope_WaitsForASlowNetBox(t *testing.T) {
+	slow, slowSchema := scopeFake{probeDelay: 50 * time.Millisecond}, scopeFake{schemaDelay: 300 * time.Millisecond}
+	for _, tc := range []struct {
+		name   string
+		fake   scopeFake
+		filter provider.Filter
+		refuse string // the filter refused; "" for the scope listed
+	}{
+		{"misspelled field", slow, provider.Filter{Field: "tennant", Value: "acme"}, "tennant"},
+		{"misspelled custom field", slow, provider.Filter{Field: "cf_owner_reff", Value: "acme"}, "cf_owner_reff"},
+		{"misspelled field, the schema still being read", slowSchema, provider.Filter{Field: "tennant", Value: "acme"}, "tennant"},
+		{"custom field", slow, provider.Filter{Field: "cf_owner_ref", Value: "acme"}, ""},
+		{"declared field, the schema still being read", slowSchema, provider.Filter{Field: "parent", Value: "10.0.0.0/8"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, c := tc.fake.start(t)
+			p.namesWaitOverride = 10 * time.Millisecond
+			_, err := p.ResolveScope(context.Background(), []provider.Filter{tc.filter}, []string{"ip"}, 10)
+			if tc.refuse == "" {
+				if err != nil {
+					t.Fatalf("err = %v, want the scope listed", err)
+				}
+				if n := c.listings.Load(); n != 1 {
+					t.Errorf("the listing ran %d times, want once", n)
+				}
+				return
+			}
+			if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUnknownFilter || u.Filter != tc.refuse {
+				t.Fatalf("err = %v, want %s refused as unknown", err, tc.refuse)
+			}
+			if n := c.listings.Load(); n != 0 {
+				t.Errorf("the listing ran %d times, want none", n)
+			}
+		})
+	}
+}
+
+// A scope waits on a schema it has never read no longer than namesWait, not
+// to its deadline: NetBox may take longer to build it than that (90 s for a
+// demo NetBox 4.4's), and every named filter would go unchecked, a correct
+// one too. Past namesWait each is asked about, as without a schema, and the
+// read carries on for the next call.
+func TestResolveScope_DoesntWaitOnASchemaNeverRead(t *testing.T) {
+	p, c := scopeFake{schemaDelay: 2 * time.Second}.start(t)
+	p.namesWaitOverride = 100 * time.Millisecond
+	start := time.Now()
+	if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "parent", Value: "10.0.0.0/8"}}, []string{"ip"}, 10); err != nil {
+		t.Fatalf("err = %v, want parent listed", err)
+	}
+	_, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "tennant", Value: "acme"}}, []string{"ip"}, 10)
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUnknownFilter || u.Filter != "tennant" {
+		t.Fatalf("err = %v, want tennant refused as unknown", err)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("the scopes took %v, want them answered without the schema", took)
+	}
+	time.Sleep(2500 * time.Millisecond) // the read carries on to its end
+	if n := c.schemaReads.Load(); n != 1 {
+		t.Errorf("the schema was read %d times, want once, for the next call", n)
+	}
+}
+
+// A scope whose filter NetBox hasn't answered for by the query's deadline
+// isn't listed: it fails, naming the filter, rather than sending it
+// unchecked. Without a deadline on the query, the datasource's request
+// timeout is the deadline, as it bounds each answer. An answer landing after
+// the refusal is kept for the next evaluation.
+func TestResolveScope_RefusesAFilterNetBoxHasntAnsweredInTime(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		fake     scopeFake
+		deadline time.Duration // on the query's context; 0 for none
+		timeout  time.Duration // the datasource's request timeout; 0 for the default
+		filter   string
+	}{
+		{"answers past the query's deadline", scopeFake{probeDelay: 200 * time.Millisecond}, 100 * time.Millisecond, 0, "tennant"},
+		{"a custom field's answers past the deadline", scopeFake{probeDelay: 200 * time.Millisecond}, 100 * time.Millisecond, 0, "cf_owner_ref"},
+		{"answers past the request timeout", scopeFake{probeDelay: 200 * time.Millisecond}, 0, 100 * time.Millisecond, "tennant"},
+		{"a declared filter's answers, the schema unread", scopeFake{probeDelay: 200 * time.Millisecond, schemaDelay: 300 * time.Millisecond}, 100 * time.Millisecond, 0, "parent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, c := tc.fake.start(t)
+			p.requestTimeout = tc.timeout
+			ctx := context.Background()
+			if tc.deadline > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.deadline)
+				defer cancel()
+			}
+			start := time.Now()
+			_, err := p.ResolveScope(ctx, []provider.Filter{{Field: tc.filter, Value: "acme"}}, []string{"ip"}, 10)
+			if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUncheckedFilter || u.Filter != tc.filter || u.ObjectType != "ipam/ip-addresses" {
+				t.Fatalf("err = %v, want %s on ipam/ip-addresses refused as unchecked", err, tc.filter)
+			}
+			if took := time.Since(start); took > 250*time.Millisecond {
+				t.Errorf("the refusal took %v, want it at the deadline", took)
+			}
+			if n := c.listings.Load(); n != 0 {
+				t.Errorf("the listing ran %d times, want none", n)
+			}
+		})
+	}
+
+	p, c := scopeFake{probeDelay: 50 * time.Millisecond}.start(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	filters := []provider.Filter{{Field: "tennant", Value: "acme"}}
+	if _, err := p.ResolveScope(ctx, filters, []string{"ip"}, 10); provider.Classify(err) == nil || provider.Classify(err).Kind != provider.ErrorKindUncheckedFilter {
+		t.Fatalf("err = %v, want tennant refused as unchecked", err)
+	}
+	time.Sleep(500 * time.Millisecond) // the question carries on to its answer
+	asked := c.probes.Load()
+	_, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10)
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUnknownFilter {
+		t.Fatalf("err = %v, want the kept answer to refuse tennant", err)
+	}
+	if n := c.probes.Load(); n != asked {
+		t.Errorf("NetBox was asked %d more times, want none: the answer was kept", n-asked)
+	}
+}
+
+// A scope's check leaves the listing part of the query's deadline: an answer
+// that lands in its last fifth is too late, rather than one that leaves the
+// listing no time to run.
+func TestResolveScope_LeavesTheListingPartOfTheDeadline(t *testing.T) {
+	p, c := scopeFake{probeDelay: 450 * time.Millisecond}.start(t) // two requests: answered at 900ms
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := p.ResolveScope(ctx, []provider.Filter{{Field: "cf_owner_ref", Value: "acme"}}, []string{"ip"}, 10)
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUncheckedFilter || u.Filter != "cf_owner_ref" {
+		t.Fatalf("err = %v, want cf_owner_ref refused as unchecked", err)
+	}
+	if took := time.Since(start); took >= 900*time.Millisecond {
+		t.Errorf("the refusal took %v, want it before NetBox answered", took)
+	}
+	if n := c.listings.Load(); n != 0 {
+		t.Errorf("the listing ran %d times, want none", n)
+	}
+}
+
+// A scope doesn't take an answer NetBox couldn't give, kept from a table
+// query that ran out of time: it asks again, and waits for the answer.
+func TestResolveScope_AsksAgainPastAnAnswerNetBoxCouldntGive(t *testing.T) {
+	p, c := scopeFake{probeDelay: 100 * time.Millisecond}.start(t)
+	p.requestTimeout = 150 * time.Millisecond
+	filters := []provider.Filter{{Field: "tennant", Value: "acme"}}
+	if _, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "ipam/ip-addresses", Filters: filters}); err != nil {
+		t.Fatalf("err = %v, want the table query listed", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		p.mu.Lock()
+		kept := len(p.ignoredParams)
+		p.mu.Unlock()
+		if kept == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the table query's question kept no answer")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	asked := c.probes.Load()
+	p.requestTimeout = 5 * time.Second
+	_, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10)
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUnknownFilter || u.Filter != "tennant" {
+		t.Fatalf("err = %v, want tennant refused as unknown", err)
+	}
+	if n := c.probes.Load(); n == asked {
+		t.Error("NetBox wasn't asked again, want the scope to ask past the kept answer")
 	}
 }
 
@@ -1169,21 +1353,77 @@ func TestResolveScope_AsksAgainWhileNothingIsHeld(t *testing.T) {
 	}
 }
 
-// A NetBox that can't answer lets the filter through, and isn't asked again
-// for schemaRetryTTL, so a NetBox failing or too slow to answer isn't asked
-// on every query.
-func TestResolveScope_LetsThroughWhenNetBoxCantSay(t *testing.T) {
-	p, c := scopeFake{probeStatus: http.StatusForbidden}.start(t)
+// A NetBox that can't answer leaves a scope's filter unchecked, and the scope
+// isn't listed: NetBox is asked again on every evaluation. A table query lets
+// the filter through on that answer, kept for schemaRetryTTL, so a NetBox
+// failing to answer isn't asked on every query.
+func TestResolveScope_RefusesWhenNetBoxCantSay(t *testing.T) {
+	p, c := scopeFake{probeStatus: http.StatusInternalServerError}.start(t)
+	filters := []provider.Filter{{Field: "tennant", Value: "acme"}}
 	for range 2 {
-		if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "tennant", Value: "acme"}}, []string{"ip"}, 10); err != nil {
-			t.Fatalf("err = %v, want the scope listed", err)
+		_, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10)
+		if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUncheckedFilter || u.Filter != "tennant" {
+			t.Fatalf("err = %v, want tennant refused as unchecked", err)
 		}
 	}
-	if n := c.listings.Load(); n != 2 {
-		t.Errorf("the listing ran %d times, want 2", n)
+	if n := c.listings.Load(); n != 0 {
+		t.Errorf("the listing ran %d times, want none", n)
 	}
-	if n := c.probes.Load(); n != 1 {
-		t.Errorf("NetBox was asked %d times, want once", n)
+	if n := c.probes.Load(); n != 2 {
+		t.Errorf("NetBox was asked %d times, want 2: once per evaluation", n)
+	}
+	if _, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "ipam/ip-addresses", Filters: filters}); err != nil {
+		t.Fatalf("err = %v, want the table query listed", err)
+	}
+	if n := c.probes.Load(); n != 2 {
+		t.Errorf("NetBox was asked %d times, want 2: the table query takes the kept answer", n)
+	}
+	// The refusal carries the status NetBox failed the check with: raising
+	// Timeout wouldn't help.
+	for _, status := range []int{http.StatusBadRequest, http.StatusTooManyRequests, http.StatusInternalServerError} {
+		p, _ := scopeFake{probeStatus: status}.start(t)
+		_, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10)
+		if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUncheckedFilter || u.Status != status {
+			t.Errorf("NetBox failing with %d: err = %v, want tennant refused as unchecked with that status", status, err)
+		}
+	}
+}
+
+// A scope NetBox couldn't be asked about fails as its listing would have: on
+// NetBox out of reach, refusing the token, or without the branch or the
+// endpoint, not as a filter left unchecked, whose advice (try again, raise
+// Timeout) wouldn't help.
+func TestResolveScope_SaysWhyNetBoxCouldntBeAsked(t *testing.T) {
+	withFastRetries(t)
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	p := New(srv.URL, "test-token", &http.Client{Timeout: 5 * time.Second})
+	filters := []provider.Filter{{Field: "cf_owner_ref", Value: "acme"}}
+	_, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10)
+	if !errors.Is(err, syscall.ECONNREFUSED) || provider.Classify(err) != nil {
+		t.Errorf("NetBox out of reach: err = %v, want the connection refused", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		fake scopeFake
+		kind provider.ErrorKind
+	}{
+		{"the token refused", scopeFake{probeStatus: http.StatusForbidden}, provider.ErrorKindAuth},
+		{"no such branch", scopeFake{probeStatus: http.StatusBadRequest, probeBody: `{"detail":"Invalid branch identifier"}`}, provider.ErrorKindInvalidBranch},
+		{"no such endpoint", scopeFake{probeStatus: http.StatusNotFound}, provider.ErrorKindNotFound},
+		{"not listable", scopeFake{probeStatus: http.StatusMethodNotAllowed}, provider.ErrorKindNotListable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, c := tc.fake.start(t)
+			_, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10)
+			if u := provider.Classify(err); u == nil || u.Kind != tc.kind {
+				t.Errorf("err = %v, want %s", err, tc.kind)
+			}
+			if n := c.listings.Load(); n != 0 {
+				t.Errorf("the listing ran %d times, want none", n)
+			}
+		})
 	}
 }
 
@@ -1537,6 +1777,16 @@ func TestCheck_AFilterNetBoxMayIgnoreIsRefusedAsSuch(t *testing.T) {
 		Filters: []provider.Filter{{Field: "stauts", Value: "false"}}}); err != nil {
 		t.Errorf("stauts=false: err = %v, want it sent", err)
 	}
+	// A scope refuses the value as NetBox would ignore it too, not as
+	// unchecked: no answer would change that. One it would read is unchecked.
+	_, err = p.ResolveScope(context.Background(), []provider.Filter{{Field: "stauts", Value: "active"}}, []string{"ip"}, 10)
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindIgnoredValue || u.Filter != "stauts" {
+		t.Errorf("scope stauts=active: err = %v, want it refused as ignored with that value", err)
+	}
+	_, err = p.ResolveScope(context.Background(), []provider.Filter{{Field: "stauts", Value: "false"}}, []string{"ip"}, 10)
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUncheckedFilter || u.Filter != "stauts" {
+		t.Errorf("scope stauts=false: err = %v, want it refused as unchecked", err)
+	}
 }
 
 // A plugin's own boolean may read as django-filter's REST framework one does
@@ -1585,15 +1835,20 @@ func TestCheck_ABooleanTheSchemaListsIsJudgedUnasked(t *testing.T) {
 // Without a schema listing the endpoint, a negation of a response parameter
 // isn't refused unasked: a model may have a filter of that name (Query yields
 // fields to one). It is asked about as any other, and NetBox 4.6 and later
-// can't say, so it is sent.
+// can't say, so a table query sends it, and a scope refuses it as unchecked.
 func TestCheck_ANegatedResponseParamWithoutASchemaIsAsked(t *testing.T) {
-	p, c := scopeFake{schemaStatus: http.StatusInternalServerError}.start(t)
 	filters := []provider.Filter{{Field: "ordering", Operator: "n", Value: "address"}}
-	if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); err != nil {
+	p, c := scopeFake{schemaStatus: http.StatusInternalServerError}.start(t)
+	if _, err := p.Query(context.Background(), provider.QuerySpec{ObjectType: "ipam/ip-addresses", Filters: filters}); err != nil {
 		t.Fatalf("err = %v, want ordering__n sent", err)
 	}
 	if n := c.probes.Load(); n == 0 {
 		t.Error("NetBox wasn't asked")
+	}
+	p, _ = scopeFake{schemaStatus: http.StatusInternalServerError}.start(t)
+	_, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10)
+	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindUncheckedFilter || u.Filter != "ordering__n" {
+		t.Fatalf("err = %v, want ordering__n refused as unchecked", err)
 	}
 }
 

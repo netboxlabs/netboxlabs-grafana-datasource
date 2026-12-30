@@ -1127,6 +1127,15 @@ func queryErrorMessage(err error, viaProxy bool) string {
 		case provider.ErrorKindRefusedValue:
 			return fmt.Sprintf("NetBox refused the value of %q on %s (HTTP 400). Check that filter's value and try again.",
 				boundDetail(u.Filter), boundDetail(u.ObjectType))
+		case provider.ErrorKindUncheckedFilter:
+			// NetBox failing the check isn't helped by more time, so the advice
+			// to raise Timeout is only for one it didn't answer in.
+			if u.Status != 0 {
+				return fmt.Sprintf("Couldn't check the filter %q on %s with NetBox, so the scope wasn't listed: a filter NetBox ignores would widen it to every address. NetBox, or a proxy in front of it, failed the check with HTTP %d.",
+					boundDetail(u.Filter), boundDetail(u.ObjectType), u.Status)
+			}
+			return fmt.Sprintf("Couldn't check the filter %q on %s with NetBox, so the scope wasn't listed: a filter NetBox ignores would widen it to every address. NetBox didn't answer in time, or its answers couldn't settle it. Try again: an answer that comes late is kept. If NetBox is slow, raise Timeout in the datasource settings.",
+				boundDetail(u.Filter), boundDetail(u.ObjectType))
 		case provider.ErrorKindNotAFilter:
 			return fmt.Sprintf("%q isn't a filter on %s: it pages or shapes NetBox's answer instead of choosing addresses, and here it would cost the scope some. Remove it from the scope's filters.",
 				boundDetail(u.Filter), boundDetail(u.ObjectType))

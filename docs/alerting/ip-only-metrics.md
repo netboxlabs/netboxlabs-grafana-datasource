@@ -80,13 +80,16 @@ in the scope, so it would alert on an incomplete result. Raise the row limit
   filter included, is checked by asking NetBox with a few one-row requests,
   and the answer is kept for five minutes. A _not_ filter (_not_, _not
   contains_ and so on) whose value no address holds excludes nothing, so it
-  runs as written. If NetBox's answers can't settle it, or are slow to come,
-  the filter runs unchecked. A true-or-false filter, such as a boolean custom
-  field, takes one `true` or `false`. NetBox drops a value it can't read, and
-  with it the filter: a typo, or on NetBox's own filters `1` and `0`. Of
-  several values it reads only the last. The query fails on either. A
-  variable's All on one needs a Custom all value of `$__all`, which drops the
-  filter.
+  runs as written. A scope never runs a filter unchecked: it waits for
+  NetBox's answers for most of the query's deadline, keeping the rest to list
+  the scope, and for the datasource's Timeout at most, so on a slow NetBox the
+  first evaluation after a restart takes longer. If the answers don't come by
+  then, or can't settle it, the query fails with `Couldn't check the filter`.
+  A true-or-false filter, such as a boolean custom field, takes one `true` or
+  `false`. NetBox drops a value it can't read, and with it the filter: a typo,
+  or on NetBox's own filters `1` and `0`. Of several values it reads only the
+  last. The query fails on either. A variable's All on one needs a Custom all
+  value of `$__all`, which drops the filter.
 - **Cost is per evaluation.** The scope is listed and enriched on every
   evaluation. Select only the context columns the rule uses: the device hop runs
   only when a `device_*` column other than `device_id`, or `is_primary_ip`, is

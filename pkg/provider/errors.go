@@ -23,6 +23,11 @@ type ErrorKind string
 const (
 	// ErrorKindAuth is a rejected credential (HTTP 401/403).
 	ErrorKindAuth ErrorKind = "auth"
+	// ErrorKindIPNotAllowed is a request refused (403) in front of the
+	// upstream because the address it came from isn't on the upstream's IP
+	// allow list. The credential never reached the upstream, so it isn't the
+	// one to check.
+	ErrorKindIPNotAllowed ErrorKind = "ip-not-allowed"
 	// ErrorKindNotFound is an addressable thing the upstream does not have (404).
 	ErrorKindNotFound ErrorKind = "not-found"
 	// ErrorKindBadRequest is a request the upstream refused as malformed (400)

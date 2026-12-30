@@ -732,6 +732,12 @@ func TestNewProvider_ReplicaCachePassesBrowserURL(t *testing.T) {
 		{"none reported: a trailing slash adds no second one", "", "https://netbox.example.com/", "https://netbox.example.com/dcim/devices/7/"},
 		{"reported: rewritten to the Browser URL", "https://nb.internal", "https://netbox.example.com", "https://netbox.example.com/dcim/devices/7/"},
 		{"reported, no Browser URL: left as reported", "https://nb.internal", "", "https://nb.internal/dcim/devices/7/"},
+		// The rewrite reads the Browser URL as the provider does, or it would
+		// undo what the provider dropped from it.
+		{"none reported: an /api suffix is dropped", "", "https://netbox.example.com/api", "https://netbox.example.com/dcim/devices/7/"},
+		{"none reported: a query string is dropped", "", "https://netbox.example.com?x=1", "https://netbox.example.com/dcim/devices/7/"},
+		{"reported: rewritten to the Browser URL as read", "https://nb.internal", " https://netbox.example.com/api/ ", "https://netbox.example.com/dcim/devices/7/"},
+		{"reported, a Browser URL that is no base: left as reported", "https://nb.internal", "netbox.example.com", "https://nb.internal/dcim/devices/7/"},
 		{"neither: no link", "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

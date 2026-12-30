@@ -255,6 +255,11 @@ func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provide
 // unknown age after the snapshot is a note, and so is an instant the replica
 // reported that this datasource could not read: the reader should see the
 // value rather than "unknown".
+//
+// An instant, read or not, is not loading whatever snapshot_complete says:
+// the replica reports none for any table until its initial snapshot has
+// completed, and reads the flag first, so a load finishing mid-request (or a
+// catalogue cached before it finished) can leave it false beside one.
 func freshnessNotes(c *catalog, e entity, asOf *time.Time) (notes, warnings []string) {
 	switch {
 	case asOf != nil:
@@ -860,7 +865,7 @@ func unresolvedRelationWarnings(spec provider.QuerySpec, rows []map[string]inter
 //
 // The Browser URL sentence says what to set it to, not only that it be set: the
 // field is free text and only an http(s) address with a host becomes a link base
-// (see linkBaseOf), so a Browser URL typed as netbox.example.com is set and
+// (see LinkBaseOf), so a Browser URL typed as netbox.example.com is set and
 // still no base, and "set it" would send the reader to a field already filled in.
 func missingColumnWarning(name string, linkable bool) string {
 	switch {

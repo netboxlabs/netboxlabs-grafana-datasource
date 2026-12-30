@@ -292,9 +292,14 @@ export class DataSource extends DataSourceWithBackend<NetBoxQuery, NetBoxDataSou
     // rescoped every panel that depends on it. There is no warning surface on a
     // Grafana variable, so the honest rendering is the error: a visible one on
     // the variable beats an invisible filter on the whole dashboard.
-    if (res.warnings?.length) {
+    //
+    // Replica-cache mode only, as the count check below is: NetBox mode lists
+    // what it read, as every released version has, and a NetBox-mode variable
+    // whose read carries a warning lists today.
+    const replicaCache = this.datasourceInstanceSettings?.jsonData?.mode === 'replica-cache';
+    if (res.warnings?.length && replicaCache) {
       throw new Error(
-        `NetBox returned an incomplete list for this variable, so some options would be missing: ${res.warnings.join(' ')}`
+        `Replica cache returned an incomplete list for this variable, so some options would be missing: ${res.warnings.join(' ')}`
       );
     }
 
@@ -316,7 +321,7 @@ export class DataSource extends DataSourceWithBackend<NetBoxQuery, NetBoxDataSou
     // those dashboards on upgrade.
     const total = res.total ?? 0;
     const rows = res.rows ?? [];
-    if (total > rows.length && this.datasourceInstanceSettings?.jsonData?.mode === 'replica-cache') {
+    if (total > rows.length && replicaCache) {
       throw new Error(
         `This variable read ${rows.length.toLocaleString()} of ${total.toLocaleString()} matching ${
           query.objectType

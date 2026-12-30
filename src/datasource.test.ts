@@ -585,16 +585,29 @@ describe('metricFindQuery degradation', () => {
   // A degraded result is not a shorter list, it is a DIFFERENT one: a lookup
   // that could not read some site names produces a variable missing those
   // options, which silently rescopes every panel that depends on it.
-  it('refuses a degraded variable list instead of offering a partial one', async () => {
+  const degraded = {
+    columns: ['site'],
+    rows: [{ site: 'DC-Northeast' }],
+    warnings: ['Related names from dcim/sites are missing for 3 of the 5 objects referenced here.'],
+  };
+
+  it('refuses a degraded variable list instead of offering a partial one in replica-cache mode', async () => {
     const ds = makeDS();
-    (ds as any).runResourceQuery = jest.fn().mockResolvedValue({
-      columns: ['site'],
-      rows: [{ site: 'DC-Northeast' }],
-      warnings: ['Related names from dcim/sites are missing for 3 of the 5 objects referenced here.'],
-    });
+    (ds as any).datasourceInstanceSettings = { jsonData: { mode: 'replica-cache' } };
+    (ds as any).runResourceQuery = jest.fn().mockResolvedValue(degraded);
     await expect(ds.metricFindQuery({ refId: 'v', objectType: 'dcim/devices', valueField: 'site' })).rejects.toThrow(
-      /incomplete list/i
+      /^Replica cache returned an incomplete list/
     );
+  });
+
+  // As every released version has: refusing would break a NetBox-mode variable
+  // that lists today on upgrade.
+  it('lists what it read in NetBox mode', async () => {
+    const ds = makeDS();
+    (ds as any).runResourceQuery = jest.fn().mockResolvedValue(degraded);
+    expect(await ds.metricFindQuery({ refId: 'v', objectType: 'dcim/devices', valueField: 'site' })).toEqual([
+      { text: 'DC-Northeast', value: 'DC-Northeast' },
+    ]);
   });
 
   it('returns the list when nothing was degraded', async () => {

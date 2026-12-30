@@ -297,7 +297,7 @@ func (doc schemaDoc) toCatalog() (*catalog, error) {
 	}
 	out := &catalog{
 		SnapshotComplete:  doc.SnapshotComplete,
-		NetBoxURL:         linkBaseOf(doc.NetBoxURL),
+		NetBoxURL:         LinkBaseOf(doc.NetBoxURL),
 		ContainsMaxValues: containsLimit(doc.FilterLimits),
 		Entities:          make(map[string]entity, len(doc.Entities)),
 	}
@@ -307,13 +307,13 @@ func (doc schemaDoc) toCatalog() (*catalog, error) {
 	return out, nil
 }
 
-// linkBaseOf accepts a NetBox URL as a link base only when it is an http(s) URL
+// LinkBaseOf accepts a NetBox URL as a link base only when it is an http(s) URL
 // with a host: the route's netbox_url is upstream-controlled and the Browser
 // URL is typed into a form, and either becomes the target of every "View in
 // NetBox" link. Normalised as the NetBox provider normalises its own URL — no
 // trailing slash, no /api — so both build the same paths. Anything else is
 // ignored, and that source gives no link base.
-func linkBaseOf(raw string) string {
+func LinkBaseOf(raw string) string {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return ""

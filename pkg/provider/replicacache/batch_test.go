@@ -130,6 +130,48 @@ func TestListBatched_MaxValuesBoundsABatch(t *testing.T) {
 	}
 }
 
+// A table that has no data before the read finds any rows is no rows; one
+// that stops having data after earlier batches found rows (the replica
+// reloading it, say) fails the read. Its rows would otherwise come back as
+// none, with no warning, and a device with links would be drawn as one
+// without.
+func TestListBatched_NoDataAfterRowsFailsTheRead(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		devices  []int // the devices the table holds rows for
+		wantFail bool
+	}{
+		{"the first batch found rows", []int{1, 2, 3, 4}, true},
+		{"no batch found rows yet", []int{3, 4}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := terminationFake(tc.devices...)
+			// The replica stops holding the table once one batch has been read.
+			f.afterRequest = func(entity string, _ url.Values) {
+				if entity != terminations {
+					return
+				}
+				f.mu.Lock()
+				e := f.schema.Entities["/v1/"+terminations]
+				e.Ingested = false
+				f.schema.Entities["/v1/"+terminations] = e
+				f.mu.Unlock()
+			}
+			p := newTestProvider(t, f)
+			rows, _, err := p.listBatched(context.Background(), terminations, param("_device_id", "in"), []string{"1", "2", "3", "4"}, 2, MaxLimit, nil, &readStats{})
+			if tc.wantFail {
+				if !isNotReplicated(err) {
+					t.Fatalf("err = %v, rows %v; want the read to fail as not replicated", err, rowIDs(t, rows))
+				}
+				return
+			}
+			if err != nil || len(rows) != 0 {
+				t.Fatalf("err = %v, rows %v; want no rows", err, rowIDs(t, rows))
+			}
+		})
+	}
+}
+
 // A batch reads past one page by its cursor, up to its ceiling.
 func TestListBatched_WalksCursorsPastOnePage(t *testing.T) {
 	f := terminationFake(7, 7, 7, 7, 7)

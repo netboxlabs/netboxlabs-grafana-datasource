@@ -79,11 +79,11 @@ type Option func(*Provider)
 // WithFallbackNetBoxURL names the NetBox that "View in NetBox" links are built
 // on when the replica's catalogue reports none: the datasource's Browser URL,
 // which is where its users' browsers reach NetBox. It becomes the target of
-// every link, so it is held to what a reported URL is (see linkBaseOf) — an
+// every link, so it is held to what a reported URL is (see LinkBaseOf) — an
 // http(s) URL with a host, normalised the same way — and anything else is no
 // fallback.
 func WithFallbackNetBoxURL(raw string) Option {
-	return func(p *Provider) { p.fallbackBase = linkBaseOf(raw) }
+	return func(p *Provider) { p.fallbackBase = LinkBaseOf(raw) }
 }
 
 // New builds a replica-cache provider. netboxID is the tenant identifier sent

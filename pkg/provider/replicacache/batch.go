@@ -73,7 +73,8 @@ func (s *readStats) merge(o readStats) {
 // NetBox table is never fed, so a tenant without wireless links or patch
 // panels has those tables unfed and its topology is complete. The catalogue
 // says so without a request; a catalogue up to ten minutes stale is corrected
-// by the route's own 404. Any other failure, on any batch, fails the read.
+// by the route's own 404, as long as no batch has found rows yet. That 404
+// after rows, or any other failure on any batch, fails the read.
 func (p *Provider) listBatched(ctx context.Context, objectType, filterParam string, values []string, maxValues, ceiling int, params url.Values, st *readStats) (rows []json.RawMessage, capped bool, err error) {
 	values = distinct(values)
 	if len(values) == 0 {
@@ -112,7 +113,10 @@ func (p *Provider) listBatched(ctx context.Context, objectType, filterParam stri
 			got, err = p.client.walkOn(ctx, objectType, q, scan{want: ceiling}, w)
 		}
 		if err != nil {
-			if isNotReplicated(err) {
+			// No rows yet: the table has none. Rows from earlier batches: it
+			// stopped holding data partway through the read (a reload), and
+			// returning none would present what it held as nothing.
+			if isNotReplicated(err) && len(rows) == 0 {
 				return nil, false, nil
 			}
 			return nil, false, err

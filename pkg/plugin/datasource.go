@@ -152,8 +152,12 @@ func newProvider(cfg *models.PluginSettings, httpClient *http.Client) (provider.
 		// "View in NetBox" links come from the NetBox URL the replica's own
 		// catalogue reports. A replica that reports none gets them from the
 		// Browser URL instead (replicacache's linkBase says why), the one NetBox
-		// address a datasource of this mode is given; the links are rewritten
-		// to that URL anyway, so for those the rewrite has nothing to change.
+		// address a datasource of this mode is given. The links are rewritten
+		// to that URL too, read the same way (LinkBaseOf: no /api, query string
+		// or credentials), so for links built on it the rewrite has nothing to
+		// change, and one moved to it is not given back what the provider
+		// dropped. NetBox mode rewrites to the value as entered, as released.
+		cfg.PublicURL = replicacache.LinkBaseOf(cfg.PublicURL)
 		return replicacache.New(cfg.URL, cfg.Secrets.APIToken, cfg.NetBoxID, httpClient,
 			replicacache.WithFallbackNetBoxURL(cfg.PublicURL)), nil
 	default:

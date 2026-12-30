@@ -183,3 +183,44 @@ func TestResolveScope_AnEmptyTableKeepsTheKeptAnswer(t *testing.T) {
 		})
 	}
 }
+
+// NetBox failing, or too slow, to answer again isn't asked on every
+// evaluation: the kept answer is taken without asking for a while
+// (schemaRetryTTL), as an answer NetBox couldn't give is kept that long, so a
+// struggling NetBox gets one check a filter in that time, not one an
+// evaluation. Past it, NetBox is asked again.
+func TestResolveScope_ARecheckNetBoxCouldntAnswerBacksOff(t *testing.T) {
+	failing := &atomic.Bool{}
+	p, c := scopeFake{failing: failing}.start(t)
+	filters := []provider.Filter{{Field: "cf_owner_ref", Value: "acme"}}
+	scope := func() {
+		t.Helper()
+		if _, err := p.ResolveScope(context.Background(), filters, []string{"ip"}, 10); err != nil {
+			t.Fatalf("err = %v, want the scope listed", err)
+		}
+	}
+	scope()
+	failing.Store(true)
+	asked := c.probes.Load()
+	scope()
+	if c.probes.Load() == asked {
+		t.Fatal("NetBox wasn't asked again")
+	}
+	asked = c.probes.Load()
+	scope()
+	if n := c.probes.Load() - asked; n != 0 {
+		t.Errorf("NetBox was asked %d more times right after it couldn't answer, want none", n)
+	}
+	// Past the back-off, NetBox is asked again.
+	failing.Store(false)
+	p.mu.Lock()
+	for k, v := range p.ignoredParams {
+		v.recheckAfter = time.Now().Add(-time.Second)
+		p.ignoredParams[k] = v
+	}
+	p.mu.Unlock()
+	scope()
+	if c.probes.Load() == asked {
+		t.Error("NetBox wasn't asked again past the back-off")
+	}
+}

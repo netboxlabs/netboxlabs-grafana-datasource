@@ -70,7 +70,7 @@ in the scope, so it would alert on an incomplete result. Raise the row limit
   and the answer is kept for five minutes, bar a `cf_` filter NetBox applies:
   the scope asks again about that one on each evaluation, as the custom field
   may have been deleted since, and takes the answer it kept if NetBox doesn't
-  answer within 2 s. A _not_ filter (_not_, _not
+  answer within 2 s, and for a minute after NetBox fails to answer again. A _not_ filter (_not_, _not
   contains_ and so on) whose value no address holds excludes nothing, so it
   runs as written. A scope never runs a filter unchecked: it waits for
   NetBox's answers for most of the query's deadline, keeping the rest to list

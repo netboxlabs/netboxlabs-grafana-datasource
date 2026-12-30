@@ -483,7 +483,8 @@ func (p *Provider) keptIgnored(ctx context.Context, objectType, key string, valu
 // failing NetBox doesn't refuse, nor hold to its deadline, a scope it
 // answered minutes ago. It is taken too when the rows as they stand can't
 // give the new one (filterAnswer.open), as on an empty table: a boolean's
-// reading would be lost, and any value sent.
+// reading would be lost, and any value sent. One NetBox couldn't answer again
+// is then taken without asking for schemaRetryTTL (ignoredParam.recheckAfter).
 func (p *Provider) askSettled(ctx context.Context, objectType, key string, values []string) *filterFlight {
 	return p.ignoredFlight(ctx, objectType, key, values, true, true)
 }
@@ -502,7 +503,7 @@ func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, va
 	defer p.mu.Unlock()
 	var fallback *filterAnswer // the kept answer a scope asks again past (recheck)
 	if v, ok := p.ignoredParams[cacheKey]; ok && time.Now().Before(v.until) && (v.settled || !settled) {
-		if !settled || !recheck(key, v.filterAnswer) {
+		if !settled || !recheck(key, v.filterAnswer) || time.Now().Before(v.recheckAfter) {
 			f := &filterFlight{done: make(chan struct{}), answer: v.filterAnswer}
 			close(f.done)
 			return f
@@ -561,10 +562,15 @@ func (p *Provider) askNetBox(ctx context.Context, cacheKey, objectType, key stri
 		p.mu.Lock()
 		delete(p.filterFlights, cacheKey)
 		// An answer NetBox gave, kept, isn't replaced by one it couldn't give
-		// when asked again (recheck): the next scope still falls back on it.
+		// when asked again (recheck): the next scope still falls back on it,
+		// without asking for schemaRetryTTL, so a slow or failing NetBox isn't
+		// asked on every evaluation.
 		prior, ok := p.ignoredParams[cacheKey]
 		given := ok && prior.settled && time.Now().Before(prior.until)
-		if v != verdictOpen && (v != verdictUnknown || !given) {
+		if v == verdictUnknown && given {
+			prior.recheckAfter = time.Now().Add(schemaRetryTTL)
+			p.ignoredParams[cacheKey] = prior
+		} else if v != verdictOpen {
 			if p.ignoredParams == nil {
 				p.ignoredParams = map[string]ignoredParam{}
 			}
@@ -795,6 +801,9 @@ func (f *filterFlight) wait(ctx context.Context, deadline time.Time) filterAnswe
 type ignoredParam struct {
 	filterAnswer
 	until time.Time
+	// recheckAfter is when a scope next asks NetBox again about it (recheck),
+	// after NetBox couldn't answer again: until then it is taken as kept.
+	recheckAfter time.Time
 }
 
 // positiveVerdict is what NetBox's answers say of key, a parameter that isn't

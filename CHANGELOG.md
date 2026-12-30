@@ -32,6 +32,9 @@
   failed with status 500, calling a real branch unknown, since a name can't be
   turned into its schema id without the list. It is now a 400 that says to use
   the schema id or give the token view permission on branches.
+- **A NetBox behind an IP allow list says so.** When the allow list refused
+  Grafana's address, queries and Save & test reported "Authentication failed
+  (check the API token)". They now name the allow list and the address to add.
 
 ## 1.2.0 (2026-12-21)
 

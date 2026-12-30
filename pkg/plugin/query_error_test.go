@@ -116,6 +116,41 @@ func TestQueryError_NoNetBoxAPIAtTheURL(t *testing.T) {
 	}
 }
 
+// An IP allow list in front of NetBox refusing the address the datasource
+// connects from isn't the token's fault: NetBox never saw the token. Queries
+// and Save & test name the allow list and the address to add, the proxy's
+// when the datasource goes through one, as NetBox sees that address.
+func TestErrorMessages_AnAllowListRefusalNamesTheAllowList(t *testing.T) {
+	err := &netbox.APIError{Status: 403, URL: "https://nb.example/api/status/", Body: `{"error":"Access denied","reason":"IP not in allow list"}`}
+	const (
+		direct  = "NetBox's IP allow list refused the address Grafana connects from (HTTP 403), so the API token wasn't checked. Add that address to the allow list; on Grafana Cloud, add the stack's outbound IP addresses."
+		proxied = "NetBox's IP allow list refused the address the secure socks proxy connects from (HTTP 403), so the API token wasn't checked. Add that address to the allow list; on Grafana Cloud, it's the address the PDC agent reaches NetBox from."
+	)
+	for _, tc := range []struct {
+		name     string
+		viaProxy bool
+		want     string
+	}{{"direct", false, direct}, {"through the proxy", true, proxied}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := queryErrorMessage(err, tc.viaProxy); got != tc.want {
+				t.Errorf("query message = %q, want %q", got, tc.want)
+			}
+			if got := healthErrorMessage(err, tc.viaProxy); got != tc.want {
+				t.Errorf("health message = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	// Not the query's to fix.
+	if got := queryErrorStatus(err); got != backend.StatusInternal {
+		t.Errorf("status = %v, want internal", got)
+	}
+	// NetBox's own 403 still blames the token.
+	own := &netbox.APIError{Status: 403, Body: `{"detail":"Invalid token"}`}
+	if got := healthErrorMessage(own, false); got != "Authentication failed (check API token)" {
+		t.Errorf("NetBox's own 403: health message = %q", got)
+	}
+}
+
 // An object type is free text too, and not always ASCII: its cut must not split
 // a character either.
 func TestQueryErrorMessage_LongNonASCIIObjectTypeCutOnACharacter(t *testing.T) {

@@ -174,6 +174,19 @@ func TestCheckHealth(t *testing.T) {
 			}
 		}
 	})
+	// The edge in front of NetBox refuses an address not on its IP allow
+	// list with a 403 of its own; the token never reached NetBox.
+	t.Run("an IP allow list's refusal names the allow list, not the token", func(t *testing.T) {
+		raw := &netbox.APIError{Status: 403, URL: "https://nb.example/api/status/", Body: `{"error":"Access denied","reason":"IP not in allow list"}`}
+		d := newTestDatasource(&fakeProvider{healthErr: raw})
+		res, _ := d.CheckHealth(context.Background(), &backend.CheckHealthRequest{})
+		if res.Status != backend.HealthStatusError {
+			t.Fatalf("status = %v, want error", res.Status)
+		}
+		if !strings.Contains(res.Message, "IP allow list") || strings.Contains(res.Message, "Authentication failed") {
+			t.Errorf("message = %q, want the allow list named and the token not blamed", res.Message)
+		}
+	})
 }
 
 func TestQueryData_Objects(t *testing.T) {

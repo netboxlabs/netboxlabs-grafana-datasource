@@ -28,6 +28,10 @@
   `dcim/nope`, or the singular `dcim/device`, failed with status 500. It is now
   a 400 naming the type. A URL with no NetBox API behind it still fails, and
   says to check the datasource URL.
+- **A token that can't read NetBox's branch list says so.** Every branch query
+  failed with status 500, calling a real branch unknown, since a name can't be
+  turned into its schema id without the list. It is now a 400 that says to use
+  the schema id or give the token view permission on branches.
 
 ## 1.2.0 (2026-12-21)
 

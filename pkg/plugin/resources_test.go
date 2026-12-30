@@ -173,6 +173,7 @@ func TestResource_Query_OtherQueryErrorsAreBadRequests(t *testing.T) {
 	for _, u := range []provider.UpstreamError{
 		{Kind: provider.ErrorKindUnknownObjectType}, {Kind: provider.ErrorKindIDFilterIgnored}, {Kind: provider.ErrorKindTooManyIDs},
 		{Kind: provider.ErrorKindRefusedValue}, {Kind: provider.ErrorKindInvalidBranch, BranchMissing: true},
+		{Kind: provider.ErrorKindInvalidBranch, BranchListForbidden: true},
 	} {
 		u.ObjectType = "dcim/devices"
 		fp := &fakeProvider{queryErr: classifiedErr{u}}

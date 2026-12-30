@@ -13,11 +13,13 @@ import (
 )
 
 // branchServer is a NetBox with netbox-branching whose branch list is list
-// (answered with listStatus when that isn't 0) and whose devices answer 400
-// "Invalid branch identifier" for a header other than a listed schema id.
+// (answered with listStatus and listBody when that isn't 0) and whose devices
+// answer 400 "Invalid branch identifier" for a header other than a listed
+// schema id.
 type branchServer struct {
 	list       atomic.Value // string
 	listStatus atomic.Int32
+	listBody   atomic.Value // string
 	listReads  atomic.Int32
 	endless    bool // each page of the list links to another
 }
@@ -29,6 +31,9 @@ func (s *branchServer) start(t *testing.T) *Client {
 		s.listReads.Add(1)
 		if st := s.listStatus.Load(); st != 0 {
 			w.WriteHeader(int(st))
+			if body, ok := s.listBody.Load().(string); ok {
+				_, _ = w.Write([]byte(body))
+			}
 			return
 		}
 		if s.endless {
@@ -115,10 +120,10 @@ func TestBranchMissing_OnlyWhenTheBranchListSaysSo(t *testing.T) {
 		c := s.start(t)
 		gone, cancel := context.WithCancel(context.Background())
 		cancel()
-		if c.branchMissing(gone, "nope", "nope") {
+		if missing, _ := c.branchMissing(gone, "nope", "nope"); missing {
 			t.Error("missing on a cancelled read, want unknown")
 		}
-		if !c.branchMissing(context.Background(), "nope", "nope") {
+		if missing, _ := c.branchMissing(context.Background(), "nope", "nope"); !missing {
 			t.Error("not missing after a cancelled read, want the list read again")
 		}
 	})

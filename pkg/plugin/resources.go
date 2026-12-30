@@ -221,9 +221,15 @@ func (d *Datasource) writeProviderError(w http.ResponseWriter, err error) {
 	// a contract nobody declared: the same condition reads "not found" from one
 	// backend and "Replica cache has no object type …" from the other, so the
 	// fallback stopped working the moment a second provider existed.
+	// No NetBox API at the datasource's URL is a not-found the branch variable
+	// must not take for a missing branch list: a wrong URL hidden behind main
+	// would look fine. It travels as its own kind.
 	kind := ""
 	if u := provider.Classify(err); u != nil {
 		kind = string(u.Kind)
+		if u.APIMissing {
+			kind = "api-missing"
+		}
 	}
 	writeErrorKind(w, status, errMsg(queryErrorMessage(err, d.viaProxy)), kind)
 }

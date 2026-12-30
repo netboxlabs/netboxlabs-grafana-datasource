@@ -167,6 +167,28 @@ func TestResource_Query_RefusedFilterIsABadRequest(t *testing.T) {
 	}
 }
 
+// The branch variable falls back to "main" on a not-found classification
+// (metricFindQuery in src/datasource.ts). No NetBox API at the datasource's URL
+// is a not-found too, but a wrong URL hidden behind "main" would look fine, so
+// it travels as its own kind.
+func TestResource_Query_NoAPIAtTheURLIsClassifiedApart(t *testing.T) {
+	for _, tc := range []struct {
+		u    provider.UpstreamError
+		want string
+	}{
+		{provider.UpstreamError{Kind: provider.ErrorKindNotFound, Status: 404, APIMissing: true}, "api-missing"},
+		{provider.UpstreamError{Kind: provider.ErrorKindNotFound, Status: 404}, "not-found"},
+	} {
+		d := newTestDatasource(&fakeProvider{queryErr: classifiedErr{tc.u}})
+		rec := httptest.NewRecorder()
+		d.newRouter().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/query", strings.NewReader(`{"objectType":"plugins/branching/branches"}`)))
+		var body struct{ Kind string }
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Kind != tc.want {
+			t.Errorf("%+v: kind = %q (%v), want %q", tc.u, body.Kind, err, tc.want)
+		}
+	}
+}
+
 // The older kinds a query can't be answered as written are 400s too, as
 // QueryData reports them.
 func TestResource_Query_OtherQueryErrorsAreBadRequests(t *testing.T) {

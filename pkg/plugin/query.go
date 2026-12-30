@@ -1086,7 +1086,14 @@ func queryErrorMessage(err error, viaProxy bool) string {
 		// misspelled field.
 		case provider.ErrorKindUnknownObjectType:
 			// Bounded like every other echoed string here: the type is free text
-			// from the annotation editor and lands in the same toast.
+			// from the editor and lands in the same toast. A query's type comes
+			// with no count (KnownTypes): NetBox's API index doesn't list it, and
+			// the editor's list is where the reader picks another. The branch
+			// variable matches this message for the branch list
+			// (metricFindQuery in src/datasource.ts).
+			if u.KnownTypes == 0 {
+				return fmt.Sprintf("NetBox has no object type %q: its API doesn't list it. Pick one from the Object type list.", boundDetail(u.ObjectType))
+			}
 			return fmt.Sprintf("NetBox has no object type %q — it isn't one of the %d types this instance reports. Annotations filter by app_label.model, singular (e.g. dcim.device, ipam.ipaddress).",
 				boundDetail(u.ObjectType), u.KnownTypes)
 		// A capability the backend does not have. The provider's own sentence is
@@ -1107,6 +1114,9 @@ func queryErrorMessage(err error, viaProxy bool) string {
 		case provider.ErrorKindAuth:
 			return "Authentication failed (check the API token)."
 		case provider.ErrorKindNotFound:
+			if u.APIMissing {
+				return "There's no NetBox API at the datasource's URL: its API root answered HTTP 404. Check the URL in the datasource settings."
+			}
 			return "This object type was not found in NetBox (HTTP 404)."
 		case provider.ErrorKindNotOrderable:
 			return "NetBox couldn't list this object type — the endpoint doesn't support pagination (HTTP 500). This model may not be queryable."

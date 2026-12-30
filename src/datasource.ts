@@ -15,10 +15,16 @@ import {
 import { NetBoxVariableSupport } from './variables';
 import { AnnotationQueryEditor } from './components/AnnotationQueryEditor';
 
-// The backend's message for a NetBox 404 (queryErrorMessage, pkg/plugin), which
-// the branch variable reads as "branching isn't installed". Matched whole:
-// other messages echo the user's filter names, which may hold "404".
-const NOT_FOUND_MESSAGE = 'This object type was not found in NetBox (HTTP 404).';
+// The backend's messages for the branch list NetBox doesn't serve
+// (queryErrorMessage, pkg/plugin), which the branch variable reads as
+// "branching isn't installed" when the backend sends no classification:
+// NetBox's API index not listing it, or, when the index can't say, NetBox's
+// 404. Matched whole: other messages echo the user's filter names, which may
+// hold "404".
+const NO_BRANCHING_MESSAGES = [
+  'NetBox has no object type "plugins/branching/branches": its API doesn\'t list it. Pick one from the Object type list.',
+  'This object type was not found in NetBox (HTTP 404).',
+];
 
 /**
  * Builds the NetBoxQuery sent for an annotation query from the annotation's target.
@@ -264,13 +270,15 @@ export class DataSource extends DataSourceWithBackend<NetBoxQuery, NetBoxDataSou
       // declared: the same condition reads "not found" from NetBox and "Replica
       // cache has no object type ..." from the cache, so the fallback stopped
       // working the moment a second provider existed — a dashboard with a branch
-      // variable threw on refresh instead of degrading. For a backend that sends
-      // no kind, only its whole not-found message counts (NOT_FOUND_MESSAGE): a
-      // refused filter names the filter as written, which may hold "404".
+      // variable threw on refresh instead of degrading. No NetBox API at the
+      // datasource's URL is classified apart (api-missing): a wrong URL hidden
+      // behind main would look fine. For a backend that sends no kind, only its
+      // whole messages count (NO_BRANCHING_MESSAGES): a refused filter names the
+      // filter as written, which may hold "404".
       const data = (err as { data?: { error?: string; kind?: string } })?.data;
       const kind = data?.kind ?? '';
       const detail = String(data?.error ?? (err as Error)?.message ?? '');
-      const missing = kind === 'not-found' || kind === 'unknown-object-type' || detail === NOT_FOUND_MESSAGE;
+      const missing = kind === 'not-found' || kind === 'unknown-object-type' || NO_BRANCHING_MESSAGES.includes(detail);
       if (isBranches && missing) {
         return out;
       }

@@ -197,8 +197,13 @@ type UpstreamError struct {
 	// branch list, read after the refusal, has no such branch: the query is
 	// what has to change.
 	BranchMissing bool
-	// KnownTypes is set only for ErrorKindUnknownObjectType: how many types the
-	// instance does report, so the message can say how far off the input was.
+	// APIMissing is set only for ErrorKindNotFound, when the upstream's API
+	// root answered 404 too: the datasource's URL is what has to change.
+	APIMissing bool
+	// KnownTypes is set only for ErrorKindUnknownObjectType of an annotation:
+	// how many types the instance does report, so the message can say how far
+	// off the input was. It is 0 for a query's object type, which the
+	// upstream's API index doesn't list.
 	KnownTypes int
 	// AnnotationReason is set only for ErrorKindAnnotation: one of the
 	// AnnotationReason constants.

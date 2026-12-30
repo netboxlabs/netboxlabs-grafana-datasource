@@ -56,9 +56,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # Go call analysis is left to the govulncheck job, which runs with
+      # go.mod's toolchain. The image's own Go lags go.mod, so its call analysis
+      # can't load the packages and the scan fails even when every finding is
+      # ignored in osv-scanner.toml.
       - name: Run osv-scanner
         run: |
-          docker run --rm -v "$PWD":/src ghcr.io/google/osv-scanner:v2.4.0 scan source -r /src
+          docker run --rm -v "$PWD":/src ghcr.io/google/osv-scanner:v2.4.0 scan source --no-call-analysis=go -r /src
 
   secret-scan:
     name: trivy (secret scan)

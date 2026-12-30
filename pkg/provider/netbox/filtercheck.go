@@ -511,6 +511,9 @@ func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, va
 		}
 		fallback = &v.filterAnswer
 	}
+	// A recheck may join a question already in flight. That question is a
+	// recheck too, timed and reading rows as they stand (askNetBox): while a
+	// settled answer is kept, only a scope asking past it starts one.
 	f := p.filterFlights[cacheKey]
 	if f == nil && !ask {
 		return nil

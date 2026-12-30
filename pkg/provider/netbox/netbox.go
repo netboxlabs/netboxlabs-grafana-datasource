@@ -577,7 +577,7 @@ func (p *Provider) query(ctx context.Context, spec provider.QuerySpec) (*provide
 	// (checkFilters): NetBox would answer every row, and a count or a table
 	// would say nothing of it. Its questions are put after the refusals above,
 	// which need no request.
-	if err := p.checkFilters(ctx, spec.ObjectType, spec.Filters, asked); err != nil {
+	if err := p.checkFilters(ctx, spec.ObjectType, spec.Filters, asked, false); err != nil {
 		return nil, err
 	}
 	batched := idBatchingNeeded(q, orderingReserve(spec.Ordering)+len(",id"))

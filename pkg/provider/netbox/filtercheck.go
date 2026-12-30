@@ -130,7 +130,9 @@ var scopeBreakingParams = map[string]bool{
 // ignores would widen it to every address, and an alert rule join against
 // that without an error. Its check waits for NetBox's answers to
 // scopeDeadline, and takes no kept answer NetBox couldn't give
-// (filterAnswer.settled): it asks again. A schema never read is waited on no
+// (filterAnswer.settled): it asks again. Nor does it take as it stands one
+// that NetBox applies a custom field's filter, as the field may have gone
+// since: it asks again, falling back on that answer (askSettled). A schema never read is waited on no
 // longer than namesWait, as NetBox may take longer to build it than that
 // deadline; past it, the named filters are asked about, as without a schema.
 // A filter NetBox hasn't settled by the deadline, unanswered, or answered
@@ -454,7 +456,8 @@ var negatedLookups = map[string]string{"n": "", "nic": "ic", "nie": "ie", "nisw"
 // unchecked for long; one it was too slow to give, for cacheTTL, so the
 // requests that took too long aren't sent again each minute, bar a boolean's
 // reading (booleanVerdict). A scope takes neither, and asks again
-// (askSettled). One the rows as they stand can't give isn't kept: the next
+// (askSettled), as it does past a custom field's that NetBox applies
+// (recheck). One the rows as they stand can't give isn't kept: the next
 // call asks again. At most maxKeptAnswers are kept, under a key of
 // one length (ignoredKey).
 func (p *Provider) askIgnored(ctx context.Context, objectType, key string, values []string) *filterFlight {
@@ -470,6 +473,15 @@ func (p *Provider) keptIgnored(ctx context.Context, objectType, key string, valu
 // askSettled is askIgnored for a scope, which sends no filter unchecked: a
 // kept answer NetBox couldn't give (filterAnswer.settled) isn't taken, and
 // NetBox is asked again, or the question in progress joined.
+//
+// Nor is a kept answer that NetBox applies a custom field's filter taken as
+// it stands (recheck): the field may have been deleted since, or unassigned
+// from the object type, and NetBox then ignores the filter, which would widen
+// the scope to every row until the answer expired. NetBox is asked again, and
+// the kept answer is the fallback (orKept): taken when NetBox hasn't settled
+// the new one within the wait a table's check has (checkWait), so a slow or
+// failing NetBox doesn't refuse, nor hold to its deadline, a scope it
+// answered minutes ago.
 func (p *Provider) askSettled(ctx context.Context, objectType, key string, values []string) *filterFlight {
 	return p.ignoredFlight(ctx, objectType, key, values, true, true)
 }
@@ -478,7 +490,7 @@ func (p *Provider) askSettled(ctx context.Context, objectType, key string, value
 // when settled is true.
 func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, values []string, ask, settled bool) *filterFlight {
 	ctx, branch := p.client.pinBranch(ctx)
-	positive, negated := positiveParam(key)
+	_, negated := positiveParam(key)
 	var kept []string // the values the answer is kept by: a negation's
 	if negated {
 		kept = values
@@ -486,14 +498,41 @@ func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, va
 	cacheKey := ignoredKey(branch, objectType, key, kept)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	var fallback *filterAnswer // the kept answer a scope asks again past (recheck)
 	if v, ok := p.ignoredParams[cacheKey]; ok && time.Now().Before(v.until) && (v.settled || !settled) {
-		f := &filterFlight{done: make(chan struct{}), answer: v.filterAnswer}
-		close(f.done)
-		return f
+		if !settled || !recheck(key, v.filterAnswer) {
+			f := &filterFlight{done: make(chan struct{}), answer: v.filterAnswer}
+			close(f.done)
+			return f
+		}
+		fallback = &v.filterAnswer
 	}
-	if f := p.filterFlights[cacheKey]; f != nil || !ask {
-		return f
+	f := p.filterFlights[cacheKey]
+	if f == nil && !ask {
+		return nil
 	}
+	if f == nil {
+		f = p.askNetBox(ctx, cacheKey, objectType, key, values)
+	}
+	if fallback != nil {
+		return f.orKept(*fallback, time.Now().Add(p.checkWait(ctx)))
+	}
+	return f
+}
+
+// recheck reports whether a scope asks NetBox again about key though a, an
+// answer NetBox gave, is kept: a custom field's filter it applies, as the
+// field may have gone since (askSettled). One NetBox ignores is refused on
+// its kept answer, as a field created meanwhile is, which fails safe; a
+// filter that isn't a custom field changes only with NetBox's version.
+func recheck(key string, a filterAnswer) bool {
+	return strings.HasPrefix(key, cfPrefix) && !a.ignored
+}
+
+// askNetBox starts askIgnored's question about key under cacheKey, joined by
+// every query asking it until it lands. Callers hold p.mu.
+func (p *Provider) askNetBox(ctx context.Context, cacheKey, objectType, key string, values []string) *filterFlight {
+	positive, negated := positiveParam(key)
 	f := &filterFlight{done: make(chan struct{})}
 	if p.filterFlights == nil {
 		p.filterFlights = map[string]*filterFlight{}
@@ -517,7 +556,11 @@ func (p *Provider) ignoredFlight(ctx context.Context, objectType, key string, va
 		}
 		p.mu.Lock()
 		delete(p.filterFlights, cacheKey)
-		if v != verdictOpen {
+		// An answer NetBox gave, kept, isn't replaced by one it couldn't give
+		// when asked again (recheck): the next scope still falls back on it.
+		prior, ok := p.ignoredParams[cacheKey]
+		given := ok && prior.settled && time.Now().Before(prior.until)
+		if v != verdictOpen && (v != verdictUnknown || !given) {
 			if p.ignoredParams == nil {
 				p.ignoredParams = map[string]ignoredParam{}
 			}
@@ -615,9 +658,36 @@ const (
 )
 
 // filterFlight is one askIgnored question; answer is set before done closes.
+// One a scope asks again past a kept answer (orKept) is its question's, with
+// that answer to fall back on.
 type filterFlight struct {
 	done   chan struct{}
 	answer filterAnswer
+	// question, kept and keptBy are orKept's: the question asked again, whose
+	// answer this is once done closes, the kept answer, and when it is taken
+	// if NetBox hasn't answered.
+	question *filterFlight
+	kept     *filterAnswer
+	keptBy   time.Time
+}
+
+// orKept is f, a question asked again past kept, an answer NetBox gave
+// (recheck), for one caller: its answer if NetBox settles it by by, else kept.
+func (f *filterFlight) orKept(kept filterAnswer, by time.Time) *filterFlight {
+	return &filterFlight{done: f.done, question: f, kept: &kept, keptBy: by}
+}
+
+// landed is f's answer once done has closed: its question's (orKept), unless
+// NetBox couldn't give that one and an answer it gave before is kept.
+func (f *filterFlight) landed() filterAnswer {
+	a := f.answer
+	if f.question != nil {
+		a = f.question.answer
+	}
+	if !a.settled && f.kept != nil {
+		return *f.kept
+	}
+	return a
 }
 
 // filterAnswer is what NetBox's answers say of one parameter (askIgnored).
@@ -685,20 +755,28 @@ func (a filterAnswer) refuses() bool { return a.ignored || a.reading != readsNoB
 // wait is f's answer by deadline. One that hasn't landed by then, or by the
 // time ctx ends, is taken as applied and not boolean, and not settled: the
 // filter is sent unchecked, bar a scope's, and f carries on to fill the
-// cache.
+// cache. One with a kept answer to fall back on (orKept) waits no later than
+// its keptBy, and takes that answer then.
 func (f *filterFlight) wait(ctx context.Context, deadline time.Time) filterAnswer {
+	if f.kept != nil && f.keptBy.Before(deadline) {
+		deadline = f.keptBy
+	}
 	t := time.NewTimer(time.Until(deadline))
 	defer t.Stop()
 	select {
 	case <-f.done:
-		return f.answer
+		return f.landed()
 	case <-t.C:
 	case <-ctx.Done():
 	}
 	select {
 	case <-f.done:
-		return f.answer
+		return f.landed()
 	default:
+		if f.kept != nil {
+			log.DefaultLogger.Debug("netbox: a filter check asked again is still waiting on NetBox; the answer it gave before is taken")
+			return *f.kept
+		}
 		log.DefaultLogger.Debug("netbox: a filter check is still waiting on NetBox; the filter is unchecked")
 		return filterAnswer{}
 	}

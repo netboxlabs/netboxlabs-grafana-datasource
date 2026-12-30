@@ -224,6 +224,14 @@ type scopeFake struct {
 	oldNetBox                 bool          // NetBox before 4.6: start is ignored, and every answer counted
 	flip                      bool          // the first row's boolean turns from true to false once NetBox has answered true
 	failTrue                  bool          // refuses the check's requests that send a filter true
+	// gone is the filters NetBox has stopped applying since the fake started,
+	// as a custom field deleted meanwhile: every row, whatever the value.
+	gone *sync.Map
+	// lateDelay is added before each of the check's requests while set, and
+	// failing refuses them with a 500 while it holds true: a NetBox that
+	// slows down, or starts failing, after it has answered.
+	lateDelay *atomic.Int64
+	failing   *atomic.Bool
 }
 
 // scopeFakeCounts is what a scopeFake counts: listings, schema reads, the
@@ -278,6 +286,11 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 			}
 			filtered = true
 			r, o, code := f.filters[k].rows(vs[0])
+			if f.gone != nil {
+				if _, ok := f.gone.Load(k); ok {
+					r, o, code = ignoredFilter.rows(vs[0])
+				}
+			}
 			if f.flip && f.filters[k] == booleanFilter {
 				switch {
 				case vs[0] == "true" && flipped.Swap(true):
@@ -360,7 +373,14 @@ func (f scopeFake) start(t *testing.T) (*Provider, *scopeFakeCounts) {
 			return
 		}
 		time.Sleep(f.probeDelay)
+		if f.lateDelay != nil {
+			time.Sleep(time.Duration(f.lateDelay.Load()))
+		}
 		n := c.probes.Add(1)
+		if f.failing != nil && f.failing.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		if s := status(f.probeStatus); s != http.StatusOK {
 			w.WriteHeader(s)
 			_, _ = w.Write([]byte(f.probeBody))
@@ -1740,17 +1760,18 @@ func TestCheck_RefusesAValueABooleanFilterCantRead(t *testing.T) {
 
 // The refusal is of the value, not the filter: the same filter is sent with
 // a value NetBox reads, or several that mean the same, on the answers
-// already kept.
+// already kept. (A custom field's, applied, a scope asks about again:
+// recheck.)
 func TestCheck_ABooleanRefusalIsOfTheValue(t *testing.T) {
 	p, c := scopeFake{}.start(t)
-	_, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "cf_flag", Value: "treu"}}, []string{"ip"}, 10)
+	_, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "assigned", Value: "treu"}}, []string{"ip"}, 10)
 	if u := provider.Classify(err); u == nil || u.Kind != provider.ErrorKindNotABoolean {
-		t.Fatalf("err = %v, want cf_flag refused as not a boolean", err)
+		t.Fatalf("err = %v, want assigned refused as not a boolean", err)
 	}
 	asked := c.probes.Load()
 	values := []string{"true", "True", "false", "False", "2", "3", "true,True,2"}
 	for _, v := range values {
-		if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "cf_flag", Value: v}}, []string{"ip"}, 10); err != nil {
+		if _, err := p.ResolveScope(context.Background(), []provider.Filter{{Field: "assigned", Value: v}}, []string{"ip"}, 10); err != nil {
 			t.Errorf("%s: err = %v, want the scope listed", v, err)
 		}
 	}

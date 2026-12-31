@@ -36,7 +36,7 @@ id = "GHSA-7m2v-44vx-v55w"
 ignoreUntil = 2027-01-04
 reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.2, the latest); fix is v7-only (incompatible). Externalized at runtime, not shipped. Re-review when @grafana/ui updates."
 
-# minimatch 11.0.10 is pinned in package.json's overrides for typescript-estree
+# minimatch 11.0.12 is pinned in package.json's overrides for typescript-estree
 # and test-exclude. The fix, 11.0.25, was published to npm 2026-12-25T21:29Z,
 # so the .npmrc `min-release-age=7` cooldown holds it until 2027-01-01T21:29Z.
 # Pin it then and drop this entry.

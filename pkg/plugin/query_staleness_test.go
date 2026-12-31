@@ -25,17 +25,21 @@ func TestQuery_StaleReplicaRefusesStrictConsumersWhenAMaxAgeIsSet(t *testing.T) 
 	yes := true
 	objects := backend.DataQuery{RefID: "A", JSON: []byte(`{"queryType":"objects","objectType":"dcim/devices","limit":100}`)}
 	for _, tc := range []struct {
-		name    string
-		asOf    *time.Time
-		maxAge  string
-		refused bool
-		msgHas  string
+		name     string
+		asOf     *time.Time
+		maxAge   string
+		refused  bool
+		msgHas   []string
+		msgLacks string
 	}{
-		{"no setting, old data", &old, "", false, ""},
-		{"no setting, unknown age", nil, "", false, ""},
-		{"setting, fresh", &fresh, "15m", false, ""},
-		{"setting, old", &old, "15m", true, "2h old"},
-		{"setting, unknown age", nil, "15m", true, "reports no commit time"},
+		{"no setting, old data", &old, "", false, nil, ""},
+		{"no setting, unknown age", nil, "", false, nil, ""},
+		{"setting, fresh", &fresh, "15m", false, nil, ""},
+		{"setting, old", &old, "15m", true, []string{"2h old", "raise Max data age"}, ""},
+		// No limit can be checked against an unknown age, so raising it is
+		// no advice: only the replica's commit time or clearing the setting
+		// changes the outcome.
+		{"setting, unknown age", nil, "15m", true, []string{"reports no commit time", "commit time", "clear Max data age"}, "raise"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := &provider.Result{Columns: []string{"name"}, Rows: []map[string]interface{}{{"name": "a"}}, Total: 1,
@@ -47,8 +51,16 @@ func TestQuery_StaleReplicaRefusesStrictConsumersWhenAMaxAgeIsSet(t *testing.T) 
 				if (resp.Error != nil) != tc.refused {
 					t.Errorf("consumer %v: err=%v, want refused=%v", c, resp.Error, tc.refused)
 				}
-				if tc.refused && resp.Error != nil && !strings.Contains(resp.Error.Error(), tc.msgHas) {
-					t.Errorf("consumer %v: %v lacks %q", c, resp.Error, tc.msgHas)
+				if !tc.refused || resp.Error == nil {
+					continue
+				}
+				for _, want := range tc.msgHas {
+					if !strings.Contains(resp.Error.Error(), want) {
+						t.Errorf("consumer %v: %v lacks %q", c, resp.Error, want)
+					}
+				}
+				if tc.msgLacks != "" && strings.Contains(strings.ToLower(resp.Error.Error()), tc.msgLacks) {
+					t.Errorf("consumer %v: %v should not contain %q", c, resp.Error, tc.msgLacks)
 				}
 			}
 			// A dashboard never refuses on age: the notice is on the frame.

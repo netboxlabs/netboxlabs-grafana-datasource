@@ -574,7 +574,7 @@ duration fails **Save & test** and refuses those queries rather than silently
 meaning "off".
 A type that has not changed since the replica loaded it has no commit time, so
 its age stays unknown until it next changes. On a NetBox that rarely changes,
-alert rules on such a type fail while **Max data age** is set.
+alert rules on such a type fail while **Max data age** is set, whatever its value.
 The setting is read in replica-cache mode only; a data source in NetBox mode
 ignores it, its data being live.
 

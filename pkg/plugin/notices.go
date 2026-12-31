@@ -351,10 +351,12 @@ func stalenessError(c consumer, res *provider.Result, maxAge time.Duration, now 
 	if res.DataAsOf == nil {
 		// Reachable only once the snapshot is complete: while it loads, the
 		// provider's warning has already refused the result as degraded. So
-		// there is nothing to wait for — the replica reports no commit time
-		// for this entity, or one this datasource cannot read (the result's
-		// note quotes it), and only the setting can change the outcome.
-		return fmt.Sprintf("%s read data whose age is unknown (the replica reports no commit time for this entity that the plugin can read), and this datasource allows at most %s, so %s. Raise or clear Max data age.",
+		// the replica reports no commit time for this entity, or one this
+		// datasource cannot read (the result's note quotes it). No limit can
+		// be checked against an unknown age, so raising it changes nothing:
+		// only a commit time the replica records, or clearing the setting,
+		// changes the outcome.
+		return fmt.Sprintf("%s read data whose age is unknown (the replica reports no commit time for this entity that the plugin can read), and this datasource allows at most %s, so %s. A higher limit can't help with an unknown age: check that the replica records this entity's commit time, or clear Max data age.",
 			v.subject, formatAge(maxAge), v.stale)
 	}
 	if age := now.Sub(*res.DataAsOf); age > maxAge {

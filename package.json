@@ -42,7 +42,7 @@
     "eslint-plugin-react-hooks": "^7.0.0",
     "eslint-webpack-plugin": "^5.0.0",
     "fork-ts-checker-webpack-plugin": "^9.1.0",
-    "glob": "^14.0.6",
+    "glob": "^14.0.8",
     "identity-obj-proxy": "^3.0.0",
     "imports-loader": "^5.0.0",
     "jest": "^30.5.1",
@@ -82,7 +82,7 @@
       "parse5": "8.1.1"
     },
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.12"
     },
     "basic-ftp": "6.2.4",
     "brace-expansion@1": "1.1.21",
@@ -92,14 +92,17 @@
     "cross-spawn": "7.1.2",
     "dompurify": "3.5.0",
     "fast-uri": "3.1.9",
-    "glob": "$glob",
+    "glob": {
+      ".": "$glob",
+      "minimatch": "11.0.12"
+    },
     "i18next-pseudo": {
       "i18next": "26.5.11"
     },
     "ip-address": "10.7.4",
     "js-cookie": "^3.0.7",
-    "js-yaml@3": "3.15.2",
-    "js-yaml@4": "4.3.2",
+    "js-yaml@3": "3.15.3",
+    "js-yaml@4": "4.3.3",
     "jsdom": {
       "parse5": "8.1.1"
     },
@@ -112,11 +115,11 @@
     "source-map-js": "1.2.2",
     "terser": "5.51.3",
     "test-exclude": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.12"
     },
     "ua-parser-js": "1.0.42",
     "websocket-driver": "0.8.3",
-    "ws": "8.23.0",
+    "ws": "8.23.2",
     "zod": "4.6.6"
   }
 }

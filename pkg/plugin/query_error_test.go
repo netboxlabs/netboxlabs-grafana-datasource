@@ -21,6 +21,7 @@ import (
 
 	"github.com/netboxlabs/netboxlabs-grafana-datasource/pkg/provider"
 	"github.com/netboxlabs/netboxlabs-grafana-datasource/pkg/provider/netbox"
+	"github.com/netboxlabs/netboxlabs-grafana-datasource/pkg/provider/replicacache"
 )
 
 func TestQueryErrorMessage(t *testing.T) {
@@ -540,6 +541,43 @@ func TestIsAlertRequest(t *testing.T) {
 	}
 }
 
+// An entity the replica has received no data for is the reader's problem to
+// route around — pick a served type — not an outage to retry, so it answers
+// as a bad request with the provider's own sentence.
+func TestNotReplicatedIsABadRequestWithTheProviderSentence(t *testing.T) {
+	err := &replicacache.APIError{Status: 404, URL: "https://rc.example/v1/dcim/platforms?limit=1", Message: "no data received for this entity"}
+	if got := queryErrorMessage(err, false); !strings.Contains(got, "dcim/platforms") || !strings.Contains(got, "has received no data") {
+		t.Errorf("message = %q", got)
+	}
+	if got := queryErrorStatus(err); got != backend.StatusBadRequest {
+		t.Errorf("status = %v, want bad request", got)
+	}
+}
+
+// In replica-cache mode a 400 the provider tells is over one of the query's own
+// filters is the query's, with the provider's sentence, as a value NetBox
+// refuses is in NetBox mode. A replica 400 it doesn't tell (a cursor, a
+// lookup's column) stays a failure of no one's: the request may carry what the
+// plugin built.
+func TestReplicaRefusalsAreTheQuerysOnlyForTheFilters(t *testing.T) {
+	detail := `Replica cache refused the value of "site_id" on dcim/devices (HTTP 400). Check that filter's value and try again.`
+	value := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindRefusedValue, Status: 400,
+		Filter: "site_id", ObjectType: "dcim/devices", Detail: detail}}
+	if got := queryErrorMessage(value, false); got != detail {
+		t.Errorf("a refused value: message = %q, want %q", got, detail)
+	}
+	if got := queryErrorStatus(value); got != backend.StatusBadRequest {
+		t.Errorf("a refused value: status = %v, want bad request", got)
+	}
+	untold := &replicacache.APIError{Status: 400, URL: "https://rc.example/v1/dcim/devices", Message: "invalid filter value for id"}
+	if got, want := queryErrorMessage(untold, false), "Replica cache rejected this query (HTTP 400). Check the filters and try again."; got != want {
+		t.Errorf("an untold 400: message = %q, want %q", got, want)
+	}
+	if got := queryErrorStatus(untold); got != backend.StatusInternal {
+		t.Errorf("an untold 400: status = %v, want internal", got)
+	}
+}
+
 // classifiedErr is an error a provider has classified, standing in for one this
 // package can't build.
 type classifiedErr struct{ u provider.UpstreamError }
@@ -703,6 +741,10 @@ func TestQueryError_UncheckedFilter(t *testing.T) {
 	}
 }
 
+// A long id list read in batches on an object type whose endpoint ignored the
+// id filter is the query's to change, not an outage: its own message, a 400.
+// It doesn't suggest fewer ids: a shorter list is read unbatched, unchecked,
+// and comes back as the whole table.
 func TestQueryError_IDFilterIgnored(t *testing.T) {
 	err := classifiedErr{provider.UpstreamError{Kind: provider.ErrorKindIDFilterIgnored}}
 	if got := queryErrorMessage(err, false); !strings.Contains(got, "didn't apply the id filter") || strings.Contains(got, "fewer") {

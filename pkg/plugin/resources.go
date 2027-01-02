@@ -184,23 +184,54 @@ func writeJSON(w http.ResponseWriter, v interface{}) {
 }
 
 func writeError(w http.ResponseWriter, status int, err error) {
+	writeErrorKind(w, status, err, "")
+}
+
+// writeErrorKind writes the error body, optionally carrying the provider's
+// classification so a caller can branch on the KIND rather than on the wording.
+func writeErrorKind(w http.ResponseWriter, status int, err error, kind string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+	body := map[string]string{"error": err.Error()}
+	if kind != "" {
+		body["kind"] = kind
+	}
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 // writeProviderError logs the raw provider error (sanitized) and writes the
-// user-facing mapped message, so raw NetBox API errors aren't surfaced. A
-// request that could never work as written (queryErrorStatus), such as a
+// user-facing mapped message, so raw NetBox API errors aren't surfaced. The
+// resource routes, which variable queries and the query editor's preview both
+// use, render a provider failure with it.
+//
+// The status comes from the same classification the data path uses
+// (queryErrorStatus): a request that could never work as written, such as a
 // filter NetBox would ignore, is a 400, as QueryData reports it; anything
-// upstream is a 502.
+// upstream is a 502. It was hardcoded to 502, which told a caller their own
+// input was a gateway failure, on the one path where the user can fix it.
 func (d *Datasource) writeProviderError(w http.ResponseWriter, err error) {
 	log.DefaultLogger.Warn("netbox resource error", "detail", sanitizeLog(err.Error()))
 	status := http.StatusBadGateway
 	if queryErrorStatus(err) == backend.StatusBadRequest {
 		status = http.StatusBadRequest
 	}
-	writeError(w, status, errMsg(queryErrorMessage(err, d.viaProxy)))
+	// The classification travels with the message. A caller that has to BRANCH
+	// on the failure — the branch variable degrades to a main-only list when the
+	// branches endpoint is not there — was matching the prose instead, which is
+	// a contract nobody declared: the same condition reads "not found" from one
+	// backend and "Replica cache has no object type …" from the other, so the
+	// fallback stopped working the moment a second provider existed.
+	// No NetBox API at the datasource's URL is a not-found the branch variable
+	// must not take for a missing branch list: a wrong URL hidden behind main
+	// would look fine. It travels as its own kind.
+	kind := ""
+	if u := provider.Classify(err); u != nil {
+		kind = string(u.Kind)
+		if u.APIMissing {
+			kind = "api-missing"
+		}
+	}
+	writeErrorKind(w, status, errMsg(queryErrorMessage(err, d.viaProxy)), kind)
 }
 
 type errMsg string

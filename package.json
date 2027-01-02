@@ -42,7 +42,7 @@
     "eslint-plugin-react-hooks": "^7.0.0",
     "eslint-webpack-plugin": "^5.0.0",
     "fork-ts-checker-webpack-plugin": "^9.1.0",
-    "glob": "^15.0.9",
+    "glob": "^15.0.14",
     "identity-obj-proxy": "^3.0.0",
     "imports-loader": "^5.0.0",
     "jest": "^30.5.1",
@@ -82,19 +82,19 @@
       "parse5": "8.1.1"
     },
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.21"
+      "minimatch": "11.0.26"
     },
     "basic-ftp": "6.2.4",
     "brace-expansion@1": "1.1.21",
     "brace-expansion@2": "2.1.7",
-    "brace-expansion@5": "5.0.12",
+    "brace-expansion@5": "5.1.6",
     "browserslist": "4.28.7",
     "cross-spawn": "7.1.2",
     "dompurify": "3.5.0",
     "fast-uri": "3.1.9",
     "glob": {
       ".": "$glob",
-      "minimatch": "11.0.21"
+      "minimatch": "11.0.26"
     },
     "i18next-pseudo": {
       "i18next": "26.5.11"
@@ -115,7 +115,7 @@
     "source-map-js": "1.2.2",
     "terser": "5.51.3",
     "test-exclude": {
-      "minimatch": "11.0.21"
+      "minimatch": "11.0.26"
     },
     "ua-parser-js": "1.0.42",
     "websocket-driver": "0.8.3",

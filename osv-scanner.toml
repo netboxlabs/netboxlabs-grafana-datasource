@@ -36,36 +36,6 @@ id = "GHSA-7m2v-44vx-v55w"
 ignoreUntil = 2027-01-04
 reason = "react-router 6.x pinned transitively by @grafana/ui (13.3.2, the latest); fix is v7-only (incompatible). Externalized at runtime, not shipped. Re-review when @grafana/ui updates."
 
-# minimatch 11.0.21 is pinned in package.json's overrides for typescript-estree,
-# test-exclude and glob. The fix, 11.0.25, was published to npm 2026-12-25T21:29Z,
-# so the .npmrc `min-release-age=7` cooldown holds it until 2027-01-01T21:29Z.
-# Pin it then and drop this entry.
-[[IgnoredVulns]]
-id = "GHSA-p9q2-3w37-w9wr"
-ignoreUntil = 2027-01-02
-reason = "Fix (minimatch 11.0.25, published 2026-12-25) is inside the .npmrc min-release-age=7 cooldown until 2027-01-01. Pin it then."
-
-# The same minimatch 11.0.21, and the @isaacs/nonrecursive-glob-match 1.1.10 it
-# depends on, are fixed in minimatch 11.0.23 and nonrecursive-glob-match 1.1.11,
-# published 2026-12-25T00:35Z and 00:32Z: the cooldown holds them until
-# 2027-01-01T00:35Z. minimatch 11.0.22 and later need brace-expansion ^5.1.6, so
-# the `brace-expansion@5` override moves to 5.1.6 with them. Drop this entry
-# when minimatch moves on.
-[[IgnoredVulns]]
-id = "GHSA-69rp-mmxg-f33g"
-ignoreUntil = 2027-01-02
-reason = "Fixes (minimatch 11.0.23 and @isaacs/nonrecursive-glob-match 1.1.11, published 2026-12-25) are inside the .npmrc min-release-age=7 cooldown until 2027-01-01. Pin them then."
-
-# glob 15.0.9 is the devDependency every glob is overridden to. The fix, 15.0.14,
-# was published 2026-12-25T21:52Z, so the cooldown holds it until
-# 2027-01-01T21:52Z. It needs minimatch ^11.0.26 (published 2026-12-25T21:36Z),
-# which needs nonrecursive-glob-match ^1.1.13 (2026-12-25T17:58Z), so all three
-# move together. Drop this entry then.
-[[IgnoredVulns]]
-id = "GHSA-w4g8-mp59-hhc3"
-ignoreUntil = 2027-01-02
-reason = "Fix (glob 15.0.14, published 2026-12-25) is inside the .npmrc min-release-age=7 cooldown until 2027-01-01. Pin it then."
-
 # The OSV range for the otlptrace base module has no end, but the advisory's
 # own text limits that module to v1.0.0-RC1 through v1.2.0: the retry code then
 # moved into the concrete exporters. The one the plugin pulls in,

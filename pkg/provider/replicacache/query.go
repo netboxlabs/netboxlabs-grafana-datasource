@@ -75,8 +75,11 @@ func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provide
 	if err != nil {
 		return nil, err
 	}
+	// The ids looked up decide which rows the result holds, so the lookups'
+	// age is the result's too (lookups, below).
 	var unmatched bool
-	if filters, unmatched, err = p.resolveRelatedFilters(ctx, e.Table, filters, e, c); err != nil {
+	lookups := &readStats{}
+	if filters, unmatched, err = p.resolveRelatedFilters(ctx, e.Table, filters, e, c, lookups); err != nil {
 		return nil, err
 	}
 	none = none || unmatched
@@ -191,6 +194,12 @@ func (p *Provider) Query(ctx context.Context, spec provider.QuerySpec) (*provide
 		st.note(asOf)
 		st.note(tagsAsOf)
 		asOf = st.dataAsOf()
+	}
+	if lookups.unknown || lookups.asOf != nil {
+		// A result filtered on a related object is as old as the lookups that
+		// resolved it: a device count by role, as old as the roles it read.
+		lookups.note(asOf)
+		asOf = lookups.dataAsOf()
 	}
 	var nested nestedAdditions
 	if !spec.CountOnly {

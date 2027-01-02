@@ -76,7 +76,7 @@ type relatedName struct {
 // NetBox's own refusal where its form refuses a value. none is a combination
 // no row can match, so no request is needed. A table the vocabulary does not
 // cover keeps its filters as written.
-func (p *Provider) resolveRelatedFilters(ctx context.Context, table string, filters []provider.Filter, e entity, c *catalog) (out []provider.Filter, none bool, err error) {
+func (p *Provider) resolveRelatedFilters(ctx context.Context, table string, filters []provider.Filter, e entity, c *catalog, st *readStats) (out []provider.Filter, none bool, err error) {
 	vocab, covered := vocabFor(table)
 	if !covered {
 		return filters, false, nil
@@ -153,7 +153,7 @@ func (p *Provider) resolveRelatedFilters(ctx context.Context, table string, filt
 		if len(n.values) == 0 {
 			continue
 		}
-		if err := p.resolve(ctx, n, targets[i], c); err != nil {
+		if err := p.resolve(ctx, n, targets[i], c, st); err != nil {
 			return nil, false, err
 		}
 	}
@@ -294,7 +294,7 @@ func (n *relatedName) unfed(objectType string) string {
 // resolve looks the values up in the target's table, refuses the first one
 // that names nothing, and keeps the ids of what they name, with the nodes
 // below each for a tree filter.
-func (p *Provider) resolve(ctx context.Context, n *relatedName, t relatedTarget, c *catalog) error {
+func (p *Provider) resolve(ctx context.Context, n *relatedName, t relatedTarget, c *catalog, st *readStats) error {
 	pk := t.e.pk()
 	field := n.entry.ToField
 	if field == "" || field == "id" {
@@ -332,7 +332,7 @@ func (p *Provider) resolve(ctx context.Context, n *relatedName, t relatedTarget,
 		return n.refuse(fmt.Sprintf("%s carries %s, which takes the lookup in %s past the %d KB this datasource sends at once; select fewer values, or %s",
 			n.first.Field, valueCount(len(reads)), t.objectType, queryBudget>>10, netboxModeAdvice))
 	}
-	rows, err := p.readTarget(ctx, n, t, q, field, tree)
+	rows, err := p.readTarget(ctx, n, t, q, field, tree, st)
 	if err != nil {
 		return err
 	}
@@ -379,7 +379,7 @@ func (p *Provider) resolve(ctx context.Context, n *relatedName, t relatedTarget,
 			param("lft", "gt"):     {strconv.FormatInt(node.lft-1, 10)},
 			param("lft", "lt"):     {strconv.FormatInt(node.rght+1, 10)},
 		}, []string{pk})
-		below, err := p.readTarget(ctx, n, t, q, pk, false)
+		below, err := p.readTarget(ctx, n, t, q, pk, false, st)
 		if err != nil {
 			return err
 		}
@@ -402,8 +402,8 @@ type targetRow struct {
 // target that turns out to have no data (the catalogue is up to ten minutes
 // old) is the same refusal as one the catalogue has as unfed, and more rows
 // than MaxLimit are refused rather than read in part.
-func (p *Provider) readTarget(ctx context.Context, n *relatedName, t relatedTarget, q url.Values, field string, tree bool) ([]targetRow, error) {
-	raws, total, _, err := p.client.list(ctx, t.objectType, q, MaxLimit)
+func (p *Provider) readTarget(ctx context.Context, n *relatedName, t relatedTarget, q url.Values, field string, tree bool, st *readStats) ([]targetRow, error) {
+	raws, total, asOf, err := p.client.list(ctx, t.objectType, q, MaxLimit)
 	if err != nil {
 		var apiErr *APIError
 		if errors.As(err, &apiErr) && apiErr.Classification().Kind == provider.ErrorKindNotReplicated {
@@ -415,6 +415,9 @@ func (p *Provider) readTarget(ctx context.Context, n *relatedName, t relatedTarg
 		return nil, n.refuse(fmt.Sprintf("%s matches more than %s objects in %s, more than this datasource reads to resolve one filter; narrow it, or %s",
 			n.first.Field, thousands(MaxLimit), t.objectType, netboxModeAdvice))
 	}
+	// The ids read here decide which rows the result holds, so this read's
+	// age is the result's too: the envelope's, else the catalogue's.
+	st.note(cmp.Or(asOf, t.e.DataAsOf))
 	pk := t.e.pk()
 	rows := make([]targetRow, 0, len(raws))
 	for _, raw := range raws {

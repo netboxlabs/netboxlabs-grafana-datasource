@@ -326,7 +326,9 @@ A related filter whose table has received no data on this replica, or that the
 replica does not serve (a device's `config_template_id`), cannot be checked as
 NetBox checks it: a value on it is refused, naming the table, and the editor
 does not offer it. `null` still works on it. The result columns are unchanged:
-`site` still shows the site as NetBox does, by its name.
+`site` still shows the site as NetBox does, by its name. A result filtered on a
+related object is as old as the lookups too: a device count by `role` is as old
+as the roles it read ([Freshness](#freshness)).
 
 Within that, the operators the replica takes decide: equality (multi-value →
 `in`), a case-insensitive **contains** on text, and, on a replica-cache build
@@ -563,8 +565,9 @@ instant:
 - _The age of this data is unknown_ — a note, when the snapshot is complete but
   the replica reports no commit time for the type.
 
-A topology or an IP enrichment is as old as the oldest table it was read from,
-and states that instant; it is of unknown age when any of them is.
+A topology, an IP enrichment, and a result filtered by tag or on a related
+object are as old as the oldest table they were read from, and state that
+instant; they are of unknown age when any of those tables is.
 
 **Max data age** is opt-in. When set, an alert rule or an expression-fed
 query — objects, **Count**, **Topology edges** or **IP enrichment** — refuses

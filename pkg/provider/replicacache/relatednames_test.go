@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/netboxlabs/netboxlabs-grafana-datasource/pkg/provider"
 )
@@ -853,6 +854,68 @@ func TestRelated_Count(t *testing.T) {
 	}
 	if req := f.sentWith("dcim/devices", "filter[site_id]__eq"); len(req) == 0 || req[0].query.Has("expand") {
 		t.Errorf("count requests %v, want filter[site_id]__eq with no expansion", req)
+	}
+}
+
+// A related filter's values are looked up in the target's table, and the ids
+// found decide which rows the result holds, so every lookup's age is the
+// result's too, the read of the nodes below a tree node's included. A device
+// count filtered by a role an hour behind is an hour old however fresh the
+// devices are, and Max data age judges it so.
+func TestRelated_TheResultIsAsOldAsItsLookups(t *testing.T) {
+	const fresh, old = "2026-09-22T14:10:00Z", "2026-09-22T13:00:00Z"
+	for _, count := range []bool{false, true} {
+		spec := provider.QuerySpec{ObjectType: "dcim/devices", CountOnly: count, Filters: []provider.Filter{{Field: "role", Value: "core"}}}
+		// Where the role reads fall among the row requests, from a first run.
+		f := relatedFake()
+		if _, err := newTestProvider(t, f).Query(context.Background(), spec); err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		var lookups []int
+		n := 0
+		for _, r := range f.requests {
+			if r.entity == "_meta/schema" {
+				continue
+			}
+			if r.entity == "dcim/device-roles" {
+				lookups = append(lookups, n)
+			}
+			n++
+		}
+		f.mu.Unlock()
+		if len(lookups) != 2 {
+			t.Fatalf("count=%v: role reads at %v, want the lookup and the read below it", count, lookups)
+		}
+		// Then only one of them is old.
+		for _, at := range lookups {
+			f := relatedFake()
+			for i := range n + 10 {
+				f.asOfs = append(f.asOfs, map[bool]string{true: old, false: fresh}[i == at])
+			}
+			res, err := newTestProvider(t, f).Query(context.Background(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := time.Date(2026, 9, 22, 13, 0, 0, 0, time.UTC); res.DataAsOf == nil || !res.DataAsOf.Equal(want) {
+				t.Errorf("count=%v, read %d old: DataAsOf = %v, want the lookup's %v", count, at, res.DataAsOf, want)
+			}
+		}
+	}
+
+	// Roles of unknown age make the result's age unknown.
+	f := relatedFake()
+	f.mu.Lock()
+	roles := f.schema.Entities["/v1/dcim/device-roles"]
+	roles.DataAsOf = nil
+	f.schema.Entities["/v1/dcim/device-roles"] = roles
+	f.mu.Unlock()
+	res, err := newTestProvider(t, f).Query(context.Background(), provider.QuerySpec{ObjectType: "dcim/devices", CountOnly: true, Filters: []provider.Filter{{Field: "role", Value: "core"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.DataAsOf != nil {
+		t.Errorf("DataAsOf = %v, want unknown: the roles it was filtered by have no age", res.DataAsOf)
 	}
 }
 
